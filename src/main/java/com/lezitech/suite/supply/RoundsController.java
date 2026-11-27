@@ -4,6 +4,7 @@ import com.lezitech.suite.common.ApiException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -22,9 +23,11 @@ import java.util.UUID;
 public class RoundsController {
 
     private final RoundsService rounds;
+    private final HandinService handin;
 
-    public RoundsController(RoundsService rounds) {
+    public RoundsController(RoundsService rounds, HandinService handin) {
         this.rounds = rounds;
+        this.handin = handin;
     }
 
     @GetMapping
@@ -89,5 +92,40 @@ public class RoundsController {
     @PostMapping("/stops/{stopId}/cash")
     public Map<String, Object> cash(@PathVariable UUID stopId, @RequestBody Map<String, Object> body) {
         return rounds.cash(stopId, body);
+    }
+
+    @GetMapping("/settings")
+    public Map<String, Object> settings() {
+        return handin.settings();
+    }
+
+    @PutMapping("/settings")
+    public Map<String, Object> saveSettings(@RequestBody Map<String, Object> body) {
+        return handin.saveSettings(body);
+    }
+
+    @GetMapping("/{id}/handin")
+    public Map<String, Object> handin(@PathVariable UUID id) {
+        return handin.handin(id);
+    }
+
+    @PostMapping("/{id}/returns")
+    public Map<String, Object> returns(@PathVariable UUID id, @RequestBody Map<String, Object> body) {
+        return handin.returns(id, body);
+    }
+
+    @PostMapping("/{id}/count")
+    public Map<String, Object> count(@PathVariable UUID id, @RequestBody Map<String, Object> body) {
+        return handin.count(id, body);
+    }
+
+    @PostMapping("/{id}/settle")
+    public Map<String, Object> settle(@PathVariable UUID id, @RequestBody Map<String, Object> body) {
+        return handin.settle(id, body);
+    }
+
+    @PostMapping("/{id}/release")
+    public Map<String, Object> release(@PathVariable UUID id) {
+        return handin.release(id);
     }
 }

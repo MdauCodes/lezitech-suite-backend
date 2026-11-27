@@ -224,7 +224,7 @@ public class RoundsService {
                 WHERE (o.status = 'OPEN' OR (o.status = 'CREDIT' AND coalesce((SELECT sum(p.amount) FROM payments p WHERE p.order_id = o.id AND p.method <> 'CREDIT'), 0) = 0))
                   AND NOT EXISTS (SELECT 1 FROM delivery_stops d WHERE d.order_id = o.id AND d.status IN ('CONFIRMED', 'PART')) AND o.kind <> 'QUOTE'
                   AND NOT EXISTS (SELECT 1 FROM delivery_stops s JOIN delivery_runs r ON r.id = s.run_id
-                                  WHERE s.order_id = o.id AND r.status <> 'BACK')
+                                  WHERE s.order_id = o.id AND r.status NOT IN ('BACK', 'CLOSED'))
                 ORDER BY o.number DESC LIMIT 200""")) {
             List<Map<String, Object>> lines = new ArrayList<>();
             for (Map<String, Object> l : orderLines(uuid(o.get("id")))) {
@@ -273,9 +273,9 @@ public class RoundsService {
         }
         TenantContext.Caller me = TenantContext.caller();
         UUID run = db.insert("""
-                INSERT INTO delivery_runs (tenant_id, run_date, vehicle, driver_user_id, driver_name, created_by, created_by_name)
-                VALUES (:t, :d, :v, :driver, :dn, :u, :un) RETURNING id""",
-                "d", day, "v", vehicle == null || vehicle.isEmpty() ? null : vehicle, "driver", driver.get("id"), "dn", driver.get("name"),
+                INSERT INTO delivery_runs (tenant_id, run_date, vehicle, driver_user_id, driver_name, created_by, created_by_name, weigh_returns)
+                VALUES (:t, :d, :v, :driver, :dn, :u, :un, :wr) RETURNING id""",
+                "wr", !"false".equals(db.value("SELECT settings->>'weighReturns' FROM tenants WHERE id = :t", String.class)), "d", day, "v", vehicle == null || vehicle.isEmpty() ? null : vehicle, "driver", driver.get("id"), "dn", driver.get("name"),
                 "un", me.name());
         Map<UUID, Object[]> load = new LinkedHashMap<>();
         int sort = 0;
@@ -296,7 +296,7 @@ public class RoundsService {
             }
             Boolean taken = db.value("""
                     SELECT exists(SELECT 1 FROM delivery_stops s JOIN delivery_runs r ON r.id = s.run_id
-                                  WHERE s.order_id = :o AND r.status <> 'BACK')""", Boolean.class, "o", oid);
+                                  WHERE s.order_id = :o AND r.status NOT IN ('BACK', 'CLOSED'))""", Boolean.class, "o", oid);
             if (Boolean.TRUE.equals(taken)) {
                 throw ApiException.bad("Order #" + o.get("number") + " is already on a round");
             }
@@ -416,7 +416,7 @@ public class RoundsService {
         if (driver) {
             requireDriver(run, "close this round");
         }
-        if ("BACK".equals(run.get("status"))) {
+        if ("BACK".equals(run.get("status")) || "CLOSED".equals(run.get("status"))) {
             throw ApiException.conflict("This round is already closed");
         }
         if ("LOADING".equals(run.get("status"))) {
@@ -465,7 +465,10 @@ public class RoundsService {
     public List<Map<String, Object>> mine() {
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : db.list("""
-                SELECT id FROM delivery_runs WHERE driver_user_id = :u AND status <> 'BACK' ORDER BY run_date, created_at""")) {
+                SELECT id FROM delivery_runs WHERE driver_user_id = :u
+                  AND (status IN ('LOADING', 'OUT')
+                       OR (accepted_at IS NOT NULL AND (status = 'BACK' OR (status = 'CLOSED' AND released_at > now() - interval '2 days'))))
+                ORDER BY run_date, created_at""")) {
             out.add(detail(uuid(r.get("id"))));
         }
         return out;
@@ -474,7 +477,7 @@ public class RoundsService {
     Map<String, Object> detail(UUID runId) {
         Map<String, Object> r = runRow(runId);
         Map<String, Object> out = new LinkedHashMap<>();
-        for (String k : List.of("id", "runDate", "vehicle", "driverUserId", "driverName", "status", "loadedByName", "loadedAt", "acceptedByName", "acceptedAt")) {
+        for (String k : List.of("id", "runDate", "vehicle", "driverUserId", "driverName", "status", "loadedByName", "loadedAt", "acceptedByName", "acceptedAt", "weighReturns", "returnedByName", "returnedAt", "releasedByName", "releasedAt")) {
             out.put(k, r.get(k));
         }
         List<Map<String, Object>> load = new ArrayList<>();
@@ -895,6 +898,7 @@ public class RoundsService {
         UUID where = db.value("SELECT location_id FROM orders WHERE id = :o", UUID.class, "o", orderId);
         UUID stockAt = where == null ? stock.defaultLocation() : where;
         boolean closed = "PAID".equals(order.get("status")) || "CREDIT".equals(order.get("status"));
+        boolean weigh = Boolean.TRUE.equals(db.value("SELECT weigh_returns FROM delivery_runs WHERE id = :r", Boolean.class, "r", stop.get("runId")));
         BigDecimal unbilled = BigDecimal.ZERO;
         List<String> unbilledLines = new ArrayList<>();
         for (Map<String, Object> l : lines) {
@@ -913,11 +917,14 @@ public class RoundsService {
             // Goods that left on the vehicle are gone from stock unless they came back. An open order's own sale takes off
             // only what is on its lowered lines (what was received), so what went missing is taken off here. A closed order
             // already took the full amount off, so only what was sent back goes in again.
+            // When the store weighs returns back, nothing sent back goes into stock here: it comes in at the weigh-in, so an open
+            // order's sent-back goods are taken off now too, like missing ones, and the weigh-in puts back what really came.
             if (was.get("itemId") != null) {
                 BigDecimal pack = (BigDecimal) was.get("packSize");
-                if (realOpen && shortBy.subtract(back).signum() > 0) {
-                    stock.move(uuid(was.get("itemId")), stockAt, shortBy.subtract(back).multiply(pack).negate(), "DELIVERY_SHORT", dn, "Missing on delivery " + dn, true);
-                } else if (closed && back.signum() > 0) {
+                BigDecimal takeOff = weigh ? shortBy : shortBy.subtract(back);
+                if (realOpen && takeOff.signum() > 0) {
+                    stock.move(uuid(was.get("itemId")), stockAt, takeOff.multiply(pack).negate(), "DELIVERY_SHORT", dn, "Missing on delivery " + dn, true);
+                } else if (closed && back.signum() > 0 && !weigh) {
                     stock.move(uuid(was.get("itemId")), stockAt, back.multiply(pack), "DELIVERY_SENT_BACK", dn, "Sent back on delivery " + dn, true);
                 }
             }

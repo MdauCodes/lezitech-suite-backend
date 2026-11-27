@@ -632,6 +632,8 @@ class SupplyRoundsTest extends IntegrationTest {
         String owner = token(s);
         String storekeeper = staff(owner, "STOREKEEPER");
         Driver joe = rider(owner, "Joe Driver");
+        // This test is about the phase 1 way: sent-back goods go into stock when the client confirms.
+        assertThat(call("PUT", "/rounds/settings", owner, Map.of("weighReturns", false)).status()).isEqualTo(200);
         post("/shifts/open", owner, Map.of("openingCash", 0));
         String cust = post("/customers", owner, Map.of("name", "Hotel Savanna", "email", "stores@savanna.test", "creditLimit", 10000000)).at("/id").asText();
         JsonNode item = stocked(owner);

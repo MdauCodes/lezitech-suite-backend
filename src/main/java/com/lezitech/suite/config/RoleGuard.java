@@ -100,6 +100,13 @@ public class RoleGuard implements WebMvcConfigurer, HandlerInterceptor {
             rule(ANY, "/api/meters(/.*)?", "read meters", "MANAGER", "ACCOUNTANT", "TECHNICIAN"),
             rule(ANY, "/api/market(/.*)?", "collect market fees", "MANAGER", "ACCOUNTANT", "COLLECTOR"),
             // Supply rounds: the store loads, the driver accepts and delivers. Being this round's driver is checked in RoundsService.
+            rule(ANY, "/api/rounds/settings", "change how returns are weighed"),
+            rule(READS, "/api/rounds/[^/]+/handin", "see the hand-in", "MANAGER", "ACCOUNTANT", "RIDER", "STOREKEEPER"),
+            rule(WRITES, "/api/rounds/[^/]+/returns", "weigh returns back", "MANAGER", "STOREKEEPER"),
+            rule(WRITES, "/api/rounds/[^/]+/count", "count a driver's cash", "MANAGER", "ACCOUNTANT"),
+            rule(WRITES, "/api/rounds/[^/]+/settle", "settle a gap"),
+            rule(WRITES, "/api/rounds/[^/]+/release", "release a round", "MANAGER"),
+            rule(READS, "/api/gaps", "see what does not add up", "MANAGER", "ACCOUNTANT"),
             rule(READS, "/api/rounds", "see the delivery rounds", "MANAGER", "STOREKEEPER", "ACCOUNTANT"),
             rule(READS, "/api/rounds/orders-ready", "see orders ready for a round", "MANAGER"),
             rule(WRITES, "/api/rounds", "plan a delivery round", "MANAGER"),
