@@ -175,6 +175,11 @@ public class RoundsService {
         return s;
     }
 
+    /** A round from before the hand-in existed is finished the moment it is back: shown as CLOSED. */
+    static Object shownStatus(Map<String, Object> run) {
+        return "BACK".equals(run.get("status")) && Boolean.FALSE.equals(run.get("handinRequired")) ? "CLOSED" : run.get("status");
+    }
+
     private static boolean isDone(Object status) {
         return "CONFIRMED".equals(status) || "PART".equals(status);
     }
@@ -190,7 +195,7 @@ public class RoundsService {
         LocalDate day = date == null || date.isBlank() ? LocalDate.now(NAIROBI) : parseDate(date);
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : db.list("""
-                SELECT r.id, r.run_date, r.vehicle, r.driver_user_id, r.driver_name, r.status,
+                SELECT r.id, r.run_date, r.vehicle, r.driver_user_id, r.driver_name, r.status, r.handin_required,
                        (SELECT count(*) FROM delivery_stops s WHERE s.run_id = r.id) AS stop_count,
                        (SELECT count(*) FROM delivery_stops s WHERE s.run_id = r.id AND s.status IN ('CONFIRMED', 'PART')) AS confirmed_count
                 FROM delivery_runs r WHERE r.run_date = :d ORDER BY r.created_at""", "d", day)) {
@@ -200,7 +205,7 @@ public class RoundsService {
             m.put("vehicle", r.get("vehicle"));
             m.put("driverUserId", r.get("driverUserId"));
             m.put("driverName", r.get("driverName"));
-            m.put("status", r.get("status"));
+            m.put("status", shownStatus(r));
             m.put("stopCount", ((Number) r.get("stopCount")).intValue());
             m.put("confirmedCount", ((Number) r.get("confirmedCount")).intValue());
             out.add(m);
@@ -467,7 +472,7 @@ public class RoundsService {
         for (Map<String, Object> r : db.list("""
                 SELECT id FROM delivery_runs WHERE driver_user_id = :u
                   AND (status IN ('LOADING', 'OUT')
-                       OR (accepted_at IS NOT NULL AND (status = 'BACK' OR (status = 'CLOSED' AND released_at > now() - interval '2 days'))))
+                       OR (accepted_at IS NOT NULL AND ((status = 'BACK' AND handin_required) OR (status = 'CLOSED' AND released_at > now() - interval '2 days'))))
                 ORDER BY run_date, created_at""")) {
             out.add(detail(uuid(r.get("id"))));
         }
@@ -480,6 +485,7 @@ public class RoundsService {
         for (String k : List.of("id", "runDate", "vehicle", "driverUserId", "driverName", "status", "loadedByName", "loadedAt", "acceptedByName", "acceptedAt", "weighReturns", "returnedByName", "returnedAt", "releasedByName", "releasedAt")) {
             out.put(k, r.get(k));
         }
+        out.put("status", shownStatus(r));
         List<Map<String, Object>> load = new ArrayList<>();
         List<Map<String, Object>> runLines = db.list("SELECT * FROM delivery_run_lines WHERE run_id = :r ORDER BY name, id", "r", runId);
         for (Map<String, Object> l : runLines) {

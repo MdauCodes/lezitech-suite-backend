@@ -21,8 +21,10 @@ ALTER TABLE delivery_runs ADD COLUMN released_at timestamptz;
 -- What the storekeeper weighed back, per item on the round.
 ALTER TABLE delivery_run_lines ADD COLUMN qty_returned numeric(14,3);
 
--- Rounds already finished before this change have nothing to hand in: close them so they stay out of the new flow.
-UPDATE delivery_runs SET status = 'CLOSED', released_at = back_at WHERE status = 'BACK';
+-- Rounds that exist now have nothing to hand in: when they are back they count as finished. New rounds need the hand-in.
+-- (Added with a default of false and then switched to true, so no UPDATE on a row-secured table is needed.)
+ALTER TABLE delivery_runs ADD COLUMN handin_required boolean NOT NULL DEFAULT false;
+ALTER TABLE delivery_runs ALTER COLUMN handin_required SET DEFAULT true;
 
 -- How a gap (cash or goods, in KES) was settled by the owner.
 CREATE TABLE delivery_settlements (

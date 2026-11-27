@@ -343,4 +343,32 @@ class SupplyHandinTest extends IntegrationTest {
         assertThat(post("/rounds/" + runId + "/release", owner, Map.of()).at("/status").asText()).isEqualTo("CLOSED");
         assertThat(post("/rounds/" + runId + "/back", owner, Map.of()).status()).as("a released round cannot be closed again").isEqualTo(409);
     }
+
+    @Test
+    void aRoundFromBeforeTheHandinIsFinishedWhenBackWithNothingToCountOrRelease() throws Exception {
+        JsonNode s = signup("wholesale");
+        String owner = token(s);
+        String storekeeper = staff(owner, "STOREKEEPER");
+        Driver joe = rider(owner, "Joe Driver");
+        post("/shifts/open", owner, Map.of("openingCash", 0));
+        String cust = post("/customers", owner, Map.of("name", "Hotel Savanna", "email", "stores@savanna.test", "creditLimit", 10000000)).at("/id").asText();
+        JsonNode run = loadAndAccept(owner, storekeeper, joe, plan(owner, joe, order(owner, cust, stocked(owner), 10)));
+        String runId = run.get("id").asText();
+        deliver(joe, run, 0, 10, 0, 5);
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection(dbUrl, "postgres", "");
+             java.sql.PreparedStatement ps = c.prepareStatement("UPDATE delivery_runs SET handin_required = false WHERE id = ?::uuid")) {
+            ps.setString(1, runId);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        Res back = post("/rounds/" + runId + "/back", owner, Map.of());
+        assertThat(back.status()).isEqualTo(200);
+        assertThat(back.at("/status").asText()).isEqualTo("CLOSED");
+        assertThat(get("/rounds/" + runId, owner).at("/status").asText()).isEqualTo("CLOSED");
+        assertThat(get("/rounds?date=2030-01-15", owner).at("/0/status").asText()).isEqualTo("CLOSED");
+        assertThat(get("/rounds/mine", joe.token()).body()).isEmpty();
+        assertThat(post("/rounds/" + runId + "/count", owner, Map.of("counted", 5)).status()).isEqualTo(409);
+        assertThat(post("/rounds/" + runId + "/release", owner, Map.of()).status()).isEqualTo(409);
+        assertThat(get("/orders/" + run.at("/stops/0/orderId").asText(), owner).at("/paid").asDouble()).isZero();
+        assertThat(get("/gaps?from=2030-01-15&to=2030-01-15", owner).at("/cash")).isEmpty();
+    }
 }

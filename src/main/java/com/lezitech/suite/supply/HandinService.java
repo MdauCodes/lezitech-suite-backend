@@ -81,6 +81,9 @@ public class HandinService {
         if ("CLOSED".equals(run.get("status"))) {
             throw ApiException.conflict("This round was already released");
         }
+        if ("BACK".equals(run.get("status")) && Boolean.FALSE.equals(run.get("handinRequired"))) {
+            throw ApiException.conflict("This round is from before the hand-in, so there is nothing to count, settle or release");
+        }
         if (!"BACK".equals(run.get("status")) || run.get("acceptedAt") == null) {
             throw ApiException.bad("This round is not back yet");
         }
@@ -500,7 +503,7 @@ public class HandinService {
         UUID runId = uuid(run.get("id"));
         BigDecimal expected = expected(runId);
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("status", run.get("status"));
+        out.put("status", RoundsService.shownStatus(run));
         out.put("expectedCash", expected.doubleValue());
         List<Map<String, Object>> stops = new ArrayList<>();
         for (Map<String, Object> s : db.list("""
@@ -552,7 +555,7 @@ public class HandinService {
         BigDecimal goodsLeft = money(goodsValue).subtract(settled(runId, "GOODS")).max(BigDecimal.ZERO);
         out.put("cashLeft", cashGap == null ? null : cashLeft.doubleValue());
         out.put("goodsLeft", goodsLeft.doubleValue());
-        boolean back = "BACK".equals(run.get("status")) && run.get("acceptedAt") != null;
+        boolean back = "BACK".equals(run.get("status")) && run.get("acceptedAt") != null && !Boolean.FALSE.equals(run.get("handinRequired"));
         boolean mineRound = TenantContext.userId().toString().equals(String.valueOf(run.get("driverUserId")));
         out.put("canRelease", back && !mineRound && counted != null && done && cashLeft.signum() == 0 && goodsLeft.signum() == 0
                 && Set.of("OWNER", "MANAGER").contains(TenantContext.caller().role()));

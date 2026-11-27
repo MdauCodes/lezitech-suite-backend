@@ -149,20 +149,22 @@ public class GapsService {
                     }
                 }
             }
-            BigDecimal expected = db.value("SELECT coalesce(sum(cash_collected), 0) FROM delivery_stops WHERE run_id = :r", BigDecimal.class, "r", run.get("id"));
-            BigDecimal counted = run.get("countedCash") == null ? null : (BigDecimal) run.get("countedCash");
-            BigDecimal settled = db.value("SELECT coalesce(sum(amount), 0) FROM delivery_settlements WHERE run_id = :r AND what = 'CASH'", BigDecimal.class, "r", run.get("id"));
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("roundId", run.get("id"));
-            m.put("driverName", run.get("driverName"));
-            m.put("expected", expected.doubleValue());
-            m.put("counted", counted == null ? null : counted.doubleValue());
-            BigDecimal gap = counted == null ? null : expected.subtract(counted);
-            m.put("gap", gap == null ? null : gap.doubleValue());
-            m.put("settled", settled.doubleValue());
-            cash.add(m);
-            if (gap != null && gap.signum() > 0) {
-                count(people, run, gap);
+            if (!Boolean.FALSE.equals(run.get("handinRequired"))) {
+                BigDecimal expected = db.value("SELECT coalesce(sum(cash_collected), 0) FROM delivery_stops WHERE run_id = :r", BigDecimal.class, "r", run.get("id"));
+                BigDecimal counted = run.get("countedCash") == null ? null : (BigDecimal) run.get("countedCash");
+                BigDecimal settled = db.value("SELECT coalesce(sum(amount), 0) FROM delivery_settlements WHERE run_id = :r AND what = 'CASH'", BigDecimal.class, "r", run.get("id"));
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("roundId", run.get("id"));
+                m.put("driverName", run.get("driverName"));
+                m.put("expected", expected.doubleValue());
+                m.put("counted", counted == null ? null : counted.doubleValue());
+                BigDecimal gap = counted == null ? null : expected.subtract(counted);
+                m.put("gap", gap == null ? null : gap.doubleValue());
+                m.put("settled", settled.doubleValue());
+                cash.add(m);
+                if (gap != null && gap.signum() > 0) {
+                    count(people, run, gap);
+                }
             }
             // What the owner did with the gaps of this round.
             for (Map<String, Object> s : db.list("SELECT how, amount FROM delivery_settlements WHERE run_id = :r", "r", run.get("id"))) {
