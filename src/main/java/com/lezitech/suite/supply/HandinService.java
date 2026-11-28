@@ -2,6 +2,7 @@ package com.lezitech.suite.supply;
 
 import com.lezitech.suite.activity.ActivityLog;
 import com.lezitech.suite.common.ApiException;
+import com.lezitech.suite.common.Body;
 import com.lezitech.suite.common.Db;
 import com.lezitech.suite.crm.CrmController;
 import com.lezitech.suite.sales.OrderService;
@@ -479,38 +480,43 @@ public class HandinService {
         // Cash and M-Pesa first, then wage, then let go; each stop takes from the front, in stop order.
         pools.sort(java.util.Comparator.comparingInt(x -> List.of("CASH", "MPESA", "WAITER", "LET_GO").indexOf((String) x[0])));
         for (Map<String, Object> s : stops) {
-            BigDecimal cash = dec(s.get("cashCollected"));
+            BigDecimal collected = dec(s.get("cashCollected"));
             String dn = "DN-" + s.get("noteNo");
             UUID orderId = uuid(s.get("orderId"));
-            List<Object[]> parts = new ArrayList<>();
-            for (Object[] pool : pools) {
-                BigDecimal take = cash.min((BigDecimal) pool[1]);
-                if (take.signum() > 0) {
-                    parts.add(new Object[]{pool[0], take, pool[2] != null ? pool[2] : ("WAITER".equals(pool[0]) || "LET_GO".equals(pool[0]) ? "Round " + dn : dn)});
-                    pool[1] = ((BigDecimal) pool[1]).subtract(take);
-                    cash = cash.subtract(take);
-                }
-            }
-            BigDecimal collected = dec(s.get("cashCollected"));
             Map<String, Object> o = db.one("Order", "SELECT status, customer_id, total, paid FROM orders WHERE id = :o FOR UPDATE", "o", orderId);
+            // What the order still needs comes first: only that much is taken from the pools, so money that is really in the
+            // drawer is never charged to the driver's wage or let go on a later stop.
             BigDecimal room = BigDecimal.ZERO;
             if ("OPEN".equals(o.get("status"))) {
                 room = dec(o.get("total")).subtract(dec(o.get("paid"))).max(BigDecimal.ZERO);
             } else if ("CREDIT".equals(o.get("status")) && o.get("customerId") != null) {
                 room = dec(o.get("total"));
             }
+            BigDecimal cash = collected.min(room);
+            List<Object[]> parts = new ArrayList<>();
+            for (Object[] pool : pools) {
+                BigDecimal take = cash.min((BigDecimal) pool[1]);
+                if (take.signum() > 0) {
+                    parts.add(new Object[]{pool[0], take, pool[2]});
+                    pool[1] = ((BigDecimal) pool[1]).subtract(take);
+                    cash = cash.subtract(take);
+                }
+            }
             BigDecimal applied = BigDecimal.ZERO;
             List<Map<String, Object>> pay = new ArrayList<>();
             for (Object[] part : parts) {
-                BigDecimal x = ((BigDecimal) part[1]).min(room.subtract(applied));
-                if (x.signum() <= 0) {
-                    continue;
-                }
+                BigDecimal x = (BigDecimal) part[1];
                 applied = applied.add(x);
                 if ("OPEN".equals(o.get("status"))) {
-                    pay.add(Map.of("method", part[0], "amount", x, "reference", String.valueOf(part[2])));
+                    Map<String, Object> one = new java.util.HashMap<>();
+                    one.put("method", part[0]);
+                    one.put("amount", x);
+                    if (part[2] != null) {
+                        one.put("reference", part[2]);
+                    }
+                    pay.add(one);
                 } else {
-                    orders.payOnAccountFromRound(orderId, uuid(o.get("customerId")), (String) part[0], x, String.valueOf(part[2]),
+                    orders.payOnAccountFromRound(orderId, uuid(o.get("customerId")), (String) part[0], x, part[2] == null ? null : String.valueOf(part[2]),
                             "Paid to the driver, round " + dn);
                 }
             }
@@ -526,6 +532,19 @@ public class HandinService {
                                 + ". Check it.",
                         orderId, null, unapplied, null, Map.of("roundId", runId.toString(), "noteNo", dn));
             }
+        }
+        // Money the driver paid for missing goods reaches the drawer too: a small sale with one custom line, no stock item, paid now.
+        for (Map<String, Object> st : db.list("SELECT * FROM delivery_settlements WHERE run_id = :r AND what = 'GOODS' AND how = 'PAID_NOW' ORDER BY created_at, id", "r", runId)) {
+            BigDecimal amount = dec(st.get("amount"));
+            UUID sale = orders.createTrusted(new Body(Map.<String, Object>of("lines", List.of(Map.<String, Object>of(
+                    "name", "Missing goods paid by " + run.get("driverName") + ", round " + run.get("runDate"), "unitPrice", amount, "qty", 1)))));
+            Map<String, Object> one = new java.util.HashMap<>();
+            one.put("method", "MPESA".equals(st.get("method")) ? "MPESA" : "CASH");
+            one.put("amount", amount);
+            if (st.get("reference") != null) {
+                one.put("reference", st.get("reference"));
+            }
+            orders.payFromRound(sale, List.of(one));
         }
         activity.record("ROUND_RELEASED", ActivityLog.INFO,
                 me.name() + " released " + run.get("driverName") + "'s round of " + run.get("runDate") + ". The cash is recorded on the orders."

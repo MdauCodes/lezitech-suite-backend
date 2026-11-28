@@ -101,7 +101,7 @@ public class CustomerLedger {
     private static String method(String m) {
         return switch (m) {
             case "MPESA" -> "M-Pesa";
-            case "CASH" -> "cash";
+            case "CASH", "WAITER", "LET_GO" -> "cash";
             case "CARD" -> "card";
             case "BANK" -> "bank";
             default -> m.toLowerCase();

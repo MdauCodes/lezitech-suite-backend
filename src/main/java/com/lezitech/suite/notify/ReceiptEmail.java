@@ -84,11 +84,14 @@ public class ReceiptEmail {
         }
         sums.append(sumRow("Total", money(cur, total), true));
         StringBuilder paidHtml = new StringBuilder();
+        boolean supply = Boolean.TRUE.equals(jdbc.queryForObject("SELECT exists(SELECT 1 FROM delivery_stops WHERE order_id = ?)", Boolean.class, orderId));
         if (!quote) {
             for (Map<String, Object> p : (List<Map<String, Object>>) o.get("payments")) {
-                String line = method((String) p.get("method")) + (p.get("reference") == null ? "" : " " + p.get("reference"));
+                // On a supply order the client paid the driver cash; how the office booked it is not the client's business.
+                String m = supply && ("WAITER".equals(p.get("method")) || "LET_GO".equals(p.get("method"))) ? "CASH" : (String) p.get("method");
+                String line = method(m) + (p.get("reference") == null ? "" : " " + p.get("reference"));
                 sums.append(sumRow(line, money(cur, (BigDecimal) p.get("amount")), false));
-                text.append('\n').append(method((String) p.get("method"))).append(": ").append(money(cur, (BigDecimal) p.get("amount")))
+                text.append('\n').append(method(m)).append(": ").append(money(cur, (BigDecimal) p.get("amount")))
                         .append(p.get("reference") == null ? "" : " (" + p.get("reference") + ")");
             }
             if (balance.signum() > 0) {

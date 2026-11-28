@@ -294,6 +294,18 @@ class SupplyHandinTest extends IntegrationTest {
         assertThat(mpesaRef).isEqualTo("QKL123XYZ");
         assertThat(wageB).isEqualTo(1.5);
         assertThat(activity(owner, "ROUND_CASH_UNAPPLIED")).isNull();
+        // The client paid the driver cash: the account statement says cash for the wage part too, never "waiter" or "let go".
+        int cashLines = 0;
+        for (JsonNode l : get("/customers/" + cust + "/statement", owner).at("/lines")) {
+            if ("PAYMENT".equals(l.get("kind").asText())) {
+                String what = l.get("what").asText().toLowerCase();
+                assertThat(what).doesNotContain("waiter").doesNotContain("let_go").doesNotContain("let go");
+                if (what.contains("cash")) {
+                    cashLines++;
+                }
+            }
+        }
+        assertThat(cashLines).isEqualTo(2);
         assertThat(get("/rounds/mine", joe.token()).at("/0/status").asText()).isEqualTo("CLOSED");
         assertThat(get("/rounds/mine", joe.token()).at("/0/handinRequired").asBoolean()).isTrue();
         assertThat(get("/rounds/" + runId + "/handin", joe.token()).at("/settlements/0/how").asText()).isEqualTo("WAGE");
@@ -450,5 +462,58 @@ class SupplyHandinTest extends IntegrationTest {
         JsonNode e = activity(owner, "ROUND_CASH_UNAPPLIED");
         assertThat(e).isNotNull();
         assertThat(e.get("severity").asText()).isEqualTo("CONCERN");
+    }
+
+    @Test
+    void moneyPaidForMissingGoodsReachesTheReleasersTillAsASale() {
+        JsonNode s = signup("wholesale");
+        String owner = token(s);
+        String storekeeper = staff(owner, "STOREKEEPER");
+        Driver joe = rider(owner, "Joe Driver");
+        String shift = post("/shifts/open", owner, Map.of("openingCash", 0)).at("/id").asText();
+        String cust = post("/customers", owner, Map.of("name", "Hotel Savanna", "email", "stores@savanna.test", "creditLimit", 10000000)).at("/id").asText();
+        JsonNode run = loadAndAccept(owner, storekeeper, joe, plan(owner, joe, order(owner, cust, stocked(owner), 10)));
+        String runId = run.get("id").asText();
+        deliver(joe, run, 0, 7, 0, 5);
+        assertThat(post("/rounds/" + runId + "/back", owner, Map.of()).status()).isEqualTo(200);
+        assertThat(post("/rounds/" + runId + "/count", owner, Map.of("counted", 5)).status()).isEqualTo(200);
+        double goods = get("/rounds/" + runId + "/handin", owner).at("/goodsLeft").asDouble();
+        assertThat(goods).isPositive();
+        Res paid = post("/rounds/" + runId + "/settle", owner, Map.of("what", "GOODS", "how", "PAID_NOW", "amount", goods));
+        assertThat(paid.status()).as(paid.body().toString()).isEqualTo(200);
+        assertThat(post("/rounds/" + runId + "/release", owner, Map.of()).status()).isEqualTo(200);
+        // The drawer holds the 5 from the client and what the driver paid for the goods, and the till says the same.
+        assertThat(get("/shifts/" + shift, owner).at("/expectedCash").asDouble()).isCloseTo(5 + goods, org.assertj.core.data.Offset.offset(0.01));
+    }
+
+    @Test
+    void cashAboveWhatAnOrderNeedsIsNotChargedToTheDriversWageOnTheNextStop() {
+        JsonNode s = signup("wholesale");
+        String owner = token(s);
+        String storekeeper = staff(owner, "STOREKEEPER");
+        Driver joe = rider(owner, "Joe Driver");
+        post("/shifts/open", owner, Map.of("openingCash", 0));
+        String cust = post("/customers", owner, Map.of("name", "Hotel Savanna", "email", "stores@savanna.test", "creditLimit", 10000000)).at("/id").asText();
+        JsonNode item = stocked(owner);
+        JsonNode a = order(owner, cust, item, 10);
+        JsonNode b = order(owner, cust, item, 10);
+        JsonNode run = loadAndAccept(owner, storekeeper, joe, plan(owner, joe, a, b));
+        String runId = run.get("id").asText();
+        double totalA = a.get("total").asDouble();
+        deliver(joe, run, 0, 10, 0, totalA + 50);
+        deliver(joe, run, 1, 10, 0, 6);
+        assertThat(post("/rounds/" + runId + "/back", owner, Map.of()).status()).isEqualTo(200);
+        double expected = totalA + 56;
+        assertThat(post("/rounds/" + runId + "/count", owner, Map.of("counted", expected - 20)).status()).isEqualTo(200);
+        assertThat(post("/rounds/" + runId + "/settle", owner, Map.of("what", "CASH", "how", "WAGE", "amount", 20)).status()).isEqualTo(200);
+        assertThat(post("/rounds/" + runId + "/release", owner, Map.of()).status()).isEqualTo(200);
+        for (JsonNode o : List.of(a, b)) {
+            for (JsonNode pm : get("/orders/" + o.get("id").asText(), owner).at("/payments")) {
+                assertThat(pm.get("method").asText()).isEqualTo("CASH");
+            }
+        }
+        assertThat(get("/orders/" + a.get("id").asText(), owner).at("/paid").asDouble()).isCloseTo(totalA, org.assertj.core.data.Offset.offset(0.005));
+        assertThat(get("/orders/" + b.get("id").asText(), owner).at("/paid").asDouble()).isEqualTo(6);
+        assertThat(activity(owner, "ROUND_CASH_UNAPPLIED").get("amount").asDouble()).isEqualTo(50);
     }
 }

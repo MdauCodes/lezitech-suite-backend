@@ -167,8 +167,9 @@ public class NightSummary {
         long bills = ((Number) sales.get("bills")).longValue();
         sales.put("average", bills == 0 ? BigDecimal.ZERO : total.divide(BigDecimal.valueOf(bills), 0, RoundingMode.HALF_UP));
         sales.put("byMethod", db.list("""
-                SELECT method, sum(amount) AS amount FROM payments
-                WHERE kind = 'PAYMENT' AND created_at >= :from AND created_at < :to GROUP BY method ORDER BY sum(amount) DESC""", p));
+                SELECT CASE WHEN method = 'WAITER' AND EXISTS (SELECT 1 FROM delivery_stops s WHERE s.order_id = payments.order_id)
+                            THEN 'SUPPLY_WAGE' ELSE method END AS method, sum(amount) AS amount FROM payments
+                WHERE kind IN ('PAYMENT', 'ADJUST') AND created_at >= :from AND created_at < :to GROUP BY 1 ORDER BY sum(amount) DESC""", p));
         sales.put("refunds", db.value("SELECT coalesce(-sum(amount), 0) FROM payments WHERE kind = 'REFUND' AND created_at >= :from AND created_at < :to",
                 BigDecimal.class, p));
         Map<String, Object> open = db.one("Open", "SELECT count(*) AS bills, coalesce(sum(total - paid), 0) AS unpaid FROM orders WHERE kind = 'SALE' AND status = 'OPEN' AND created_at >= :from AND created_at < :to", p);
@@ -552,6 +553,8 @@ public class NightSummary {
             case "APP" -> "Delivery apps";
             case "POINTS" -> "Loyalty points";
             case "WAITER" -> "Unpaid, on the waiter";
+            case "SUPPLY_WAGE" -> "Taken from the driver's wage";
+            case "LET_GO" -> "Let go by the owner";
             default -> m;
         };
     }

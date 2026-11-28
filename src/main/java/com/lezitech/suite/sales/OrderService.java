@@ -624,7 +624,9 @@ public class OrderService {
     public void payOnAccountFromRound(UUID orderId, UUID customerId, String method, BigDecimal amount, String reference, String note) {
         db.value("SELECT 1 FROM customers WHERE id = :c FOR UPDATE", Integer.class, "c", customerId);
         db.exec("UPDATE customers SET balance = balance - :a WHERE id = :c", "c", customerId, "a", amount);
-        customerLedger.record(customerId, "PAYMENT", amount.negate(), orderId, method, reference, note);
+        // The customer paid the driver cash: the ledger says so, whatever the books do with the money afterwards.
+        customerLedger.record(customerId, "PAYMENT", amount.negate(), orderId,
+                "WAITER".equals(method) || "LET_GO".equals(method) ? "CASH" : method, reference, note);
         UUID shift = db.value("SELECT id FROM shifts WHERE user_id = :u AND status = 'OPEN' LIMIT 1", UUID.class);
         db.exec("""
                 INSERT INTO payments (tenant_id, order_id, shift_id, method, amount, reference, user_id)

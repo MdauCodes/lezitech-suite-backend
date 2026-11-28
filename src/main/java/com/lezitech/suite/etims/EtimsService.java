@@ -121,7 +121,7 @@ public class EtimsService {
         }
         Map<String, Object> o = jdbc.queryForMap("""
                 SELECT o.number, o.total, o.tax, o.closed_at, o.refunded_at, o.etims_invoice_no, c.name AS customer_name, c.kra_pin AS customer_pin,
-                       (SELECT p.method FROM payments p WHERE p.order_id = o.id AND p.amount > 0 ORDER BY p.amount DESC LIMIT 1) AS method
+                       (SELECT CASE WHEN p.method IN ('WAITER', 'LET_GO') THEN 'CASH' ELSE p.method END FROM payments p WHERE p.order_id = o.id AND p.amount > 0 ORDER BY p.amount DESC LIMIT 1) AS method
                 FROM orders o LEFT JOIN customers c ON c.id = o.customer_id WHERE o.id = ?""", orderId);
         boolean credit = "CREDIT_NOTE".equals(kind);
         if (credit && o.get("etims_invoice_no") == null) {
