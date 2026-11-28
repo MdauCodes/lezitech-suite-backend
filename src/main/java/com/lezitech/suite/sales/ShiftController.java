@@ -243,7 +243,18 @@ public class ShiftController {
         // Phase 1: cash paid out of this till for expenses (water vendor, transport...).
         BigDecimal paidOut = db.value("SELECT coalesce(sum(amount), 0) FROM expenses WHERE shift_id = :id", BigDecimal.class, "id", id);
         s.put("paidOutFromTill", paidOut);
-        BigDecimal expectedCash = ((BigDecimal) s.get("openingCash")).add(cash).subtract(riderPay).subtract(paidOut);
+        // Cash that came into the drawer without a sale (a driver paying for missing goods). M-Pesa rows are listed for matching only.
+        List<Map<String, Object>> cashIn = db.list("""
+                SELECT id, amount, method, reference, reason, created_at FROM shift_cash_in WHERE shift_id = :id ORDER BY created_at""", "id", id);
+        BigDecimal cashInCash = BigDecimal.ZERO;
+        for (Map<String, Object> c : cashIn) {
+            c.put("label", "Cash in: " + c.get("reason"));
+            if ("CASH".equals(c.get("method"))) {
+                cashInCash = cashInCash.add((BigDecimal) c.get("amount"));
+            }
+        }
+        s.put("cashIn", cashIn);
+        BigDecimal expectedCash = ((BigDecimal) s.get("openingCash")).add(cash).add(cashInCash).subtract(riderPay).subtract(paidOut);
         s.put("open", "OPEN".equals(s.get("status")));
         s.put("byMethod", byMethod);
         s.put("expectedCash", expectedCash);

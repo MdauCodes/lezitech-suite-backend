@@ -2,7 +2,6 @@ package com.lezitech.suite.supply;
 
 import com.lezitech.suite.activity.ActivityLog;
 import com.lezitech.suite.common.ApiException;
-import com.lezitech.suite.common.Body;
 import com.lezitech.suite.common.Db;
 import com.lezitech.suite.crm.CrmController;
 import com.lezitech.suite.sales.OrderService;
@@ -533,18 +532,13 @@ public class HandinService {
                         orderId, null, unapplied, null, Map.of("roundId", runId.toString(), "noteNo", dn));
             }
         }
-        // Money the driver paid for missing goods reaches the drawer too: a small sale with one custom line, no stock item, paid now.
+        // Money the driver paid for missing goods reaches this person's till as a cash-in row: not a sale, no tax, no stock.
         for (Map<String, Object> st : db.list("SELECT * FROM delivery_settlements WHERE run_id = :r AND what = 'GOODS' AND how = 'PAID_NOW' ORDER BY created_at, id", "r", runId)) {
-            BigDecimal amount = dec(st.get("amount"));
-            UUID sale = orders.createTrusted(new Body(Map.<String, Object>of("lines", List.of(Map.<String, Object>of(
-                    "name", "Missing goods paid by " + run.get("driverName") + ", round " + run.get("runDate"), "unitPrice", amount, "qty", 1)))));
-            Map<String, Object> one = new java.util.HashMap<>();
-            one.put("method", "MPESA".equals(st.get("method")) ? "MPESA" : "CASH");
-            one.put("amount", amount);
-            if (st.get("reference") != null) {
-                one.put("reference", st.get("reference"));
-            }
-            orders.payFromRound(sale, List.of(one));
+            db.exec("""
+                    INSERT INTO shift_cash_in (tenant_id, shift_id, amount, method, reference, reason, run_id, created_by)
+                    VALUES (:t, (SELECT id FROM shifts WHERE user_id = :u AND status = 'OPEN' LIMIT 1), :a, :m, :ref, :why, :r, :u)""",
+                    "a", st.get("amount"), "m", "MPESA".equals(st.get("method")) ? "MPESA" : "CASH", "ref", st.get("reference"),
+                    "why", "Missing goods paid by " + run.get("driverName") + ", round " + run.get("runDate"), "r", runId);
         }
         activity.record("ROUND_RELEASED", ActivityLog.INFO,
                 me.name() + " released " + run.get("driverName") + "'s round of " + run.get("runDate") + ". The cash is recorded on the orders."

@@ -126,6 +126,19 @@ class SupplyHandinTest extends IntegrationTest {
     @org.springframework.beans.factory.annotation.Value("${spring.datasource.url}")
     String dbUrl;
 
+    private long shiftCount(String sql, String shift) {
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection(dbUrl, "postgres", "");
+             java.sql.PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, shift);
+            try (java.sql.ResultSet r = ps.executeQuery()) {
+                r.next();
+                return r.getLong(1);
+            }
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private int debts(String driverId, double amount) {
         try (java.sql.Connection c = java.sql.DriverManager.getConnection(dbUrl, "postgres", "");
              java.sql.PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM staff_debts WHERE user_id = ?::uuid AND kind = 'SHORTAGE' AND amount = ?")) {
@@ -465,7 +478,7 @@ class SupplyHandinTest extends IntegrationTest {
     }
 
     @Test
-    void moneyPaidForMissingGoodsReachesTheReleasersTillAsASale() {
+    void moneyPaidForMissingGoodsReachesTheReleasersTillAsCashInNotASale() {
         JsonNode s = signup("wholesale");
         String owner = token(s);
         String storekeeper = staff(owner, "STOREKEEPER");
@@ -481,9 +494,17 @@ class SupplyHandinTest extends IntegrationTest {
         assertThat(goods).isPositive();
         Res paid = post("/rounds/" + runId + "/settle", owner, Map.of("what", "GOODS", "how", "PAID_NOW", "amount", goods));
         assertThat(paid.status()).as(paid.body().toString()).isEqualTo(200);
+        long ordersBefore = shiftCount("SELECT count(*) FROM orders WHERE shift_id = ?::uuid", shift);
+        long queueBefore = shiftCount("SELECT count(*) FROM etims_queue q JOIN orders o ON o.id = q.order_id WHERE o.shift_id = ?::uuid", shift);
         assertThat(post("/rounds/" + runId + "/release", owner, Map.of()).status()).isEqualTo(200);
         // The drawer holds the 5 from the client and what the driver paid for the goods, and the till says the same.
-        assertThat(get("/shifts/" + shift, owner).at("/expectedCash").asDouble()).isCloseTo(5 + goods, org.assertj.core.data.Offset.offset(0.01));
+        JsonNode till = get("/shifts/" + shift, owner).body();
+        assertThat(till.at("/expectedCash").asDouble()).isCloseTo(5 + goods, org.assertj.core.data.Offset.offset(0.01));
+        assertThat(till.at("/cashIn/0/label").asText()).startsWith("Cash in: Missing goods paid by Joe Driver, round 2030-01-15");
+        // Not a sale: no new order, nothing queued for KRA, and the takings are only the 5.
+        assertThat(shiftCount("SELECT count(*) FROM orders WHERE shift_id = ?::uuid", shift)).isEqualTo(ordersBefore);
+        assertThat(shiftCount("SELECT count(*) FROM etims_queue q JOIN orders o ON o.id = q.order_id WHERE o.shift_id = ?::uuid", shift)).isEqualTo(queueBefore);
+        assertThat(till.at("/sales").asDouble()).isEqualTo(5);
     }
 
     @Test

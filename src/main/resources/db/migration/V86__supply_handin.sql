@@ -50,3 +50,26 @@ CREATE POLICY tenant_fence ON delivery_settlements
     USING (tenant_id = nullif(current_setting('app.tenant', true), '')::uuid)
     WITH CHECK (tenant_id = nullif(current_setting('app.tenant', true), '')::uuid);
 GRANT SELECT, INSERT, UPDATE, DELETE ON delivery_settlements TO suite_app;
+
+-- Money that reaches a till without being a sale (a driver paying for missing goods). Only CASH rows count in the drawer;
+-- M-Pesa rows are shown on the shift for matching. No sale, no tax, no profit figure reads this table.
+CREATE TABLE shift_cash_in (
+    id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id  uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    shift_id   uuid NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
+    amount     numeric(14,2) NOT NULL CHECK (amount > 0),
+    method     varchar(5) NOT NULL CHECK (method IN ('CASH', 'MPESA')),
+    reference  varchar(60),
+    reason     varchar(300) NOT NULL,
+    run_id     uuid REFERENCES delivery_runs(id) ON DELETE SET NULL,
+    created_by uuid,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ix_shift_cash_in_shift ON shift_cash_in (shift_id, created_at);
+
+ALTER TABLE shift_cash_in ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shift_cash_in FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_fence ON shift_cash_in
+    USING (tenant_id = nullif(current_setting('app.tenant', true), '')::uuid)
+    WITH CHECK (tenant_id = nullif(current_setting('app.tenant', true), '')::uuid);
+GRANT SELECT, INSERT, UPDATE, DELETE ON shift_cash_in TO suite_app;
