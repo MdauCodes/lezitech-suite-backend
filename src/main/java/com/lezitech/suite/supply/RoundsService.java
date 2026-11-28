@@ -206,6 +206,7 @@ public class RoundsService {
             m.put("driverUserId", r.get("driverUserId"));
             m.put("driverName", r.get("driverName"));
             m.put("status", shownStatus(r));
+            m.put("handinRequired", r.get("handinRequired"));
             m.put("stopCount", ((Number) r.get("stopCount")).intValue());
             m.put("confirmedCount", ((Number) r.get("confirmedCount")).intValue());
             out.add(m);
@@ -486,6 +487,7 @@ public class RoundsService {
             out.put(k, r.get(k));
         }
         out.put("status", shownStatus(r));
+        out.put("handinRequired", r.get("handinRequired"));
         List<Map<String, Object>> load = new ArrayList<>();
         List<Map<String, Object>> runLines = db.list("SELECT * FROM delivery_run_lines WHERE run_id = :r ORDER BY name, id", "r", runId);
         for (Map<String, Object> l : runLines) {

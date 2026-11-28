@@ -102,10 +102,10 @@ public class HandinService {
                                  WHERE s.run_id = rl.run_id AND sl.item_id = rl.item_id AND s.status IN ('CONFIRMED', 'PART')), 0) AS delivered,
                        coalesce((SELECT sum(sl.qty_sent_back) FROM delivery_stop_lines sl JOIN delivery_stops s ON s.id = sl.stop_id
                                  WHERE s.run_id = rl.run_id AND sl.item_id = rl.item_id AND s.status IN ('CONFIRMED', 'PART')), 0) AS sent_back,
-                       coalesce((SELECT sum(sl.qty_sent * coalesce(ol.unit_price, 0)) / nullif(sum(sl.qty_sent), 0)
+                       coalesce(nullif((SELECT sum(sl.qty_sent * coalesce(ol.unit_price, 0)) / nullif(sum(sl.qty_sent), 0)
                                  FROM delivery_stop_lines sl JOIN delivery_stops s ON s.id = sl.stop_id
                                  LEFT JOIN order_lines ol ON ol.id = sl.order_line_id
-                                 WHERE s.run_id = rl.run_id AND sl.item_id = rl.item_id AND s.status <> 'CANCELLED'), 0) AS price
+                                 WHERE s.run_id = rl.run_id AND sl.item_id = rl.item_id AND s.status <> 'CANCELLED'), 0), nullif(i.price, 0), 0) AS price
                 FROM delivery_run_lines rl LEFT JOIN items i ON i.id = rl.item_id
                 WHERE rl.run_id = :r ORDER BY rl.name, rl.id""", "r", runId)) {
             out.add(l);
@@ -137,6 +137,23 @@ public class HandinService {
             }
         }
         return gaps;
+    }
+
+    private List<Map<String, Object>> goodsGapOf(Map<String, Object> run) {
+        List<Map<String, Object>> chain = chain(uuid(run.get("id")));
+        return goodsGap(run, chain, returnsDone(run, returnsNeeded(run, chain)));
+    }
+
+    /** The name of an item whose gap cannot be valued (no price on the order or on the item), or null. */
+    private static String unpriced(List<Map<String, Object>> chain, List<Map<String, Object>> gaps) {
+        for (Map<String, Object> g : gaps) {
+            for (Map<String, Object> c : chain) {
+                if (String.valueOf(c.get("itemId")).equals(String.valueOf(g.get("itemId"))) && dec(c.get("price")).signum() <= 0) {
+                    return String.valueOf(c.get("name"));
+                }
+            }
+        }
+        return null;
     }
 
     private static Map<String, Object> gap(Map<String, Object> c, BigDecimal qty, BigDecimal price, String kind) {
@@ -272,6 +289,9 @@ public class HandinService {
         Map<String, Object> run = runLock(runId);
         notDriver(run, "count the cash");
         requireBack(run);
+        if (settled(runId, "CASH").signum() > 0) {
+            throw ApiException.conflict("This gap was already settled. A recount would change it.");
+        }
         BigDecimal counted;
         try {
             counted = new BigDecimal(String.valueOf(body.get("counted")));
@@ -344,6 +364,16 @@ public class HandinService {
         if (reason.length() > 300 || reference.length() > 60) {
             throw ApiException.bad("The reason or the reference is too long");
         }
+        String method = body.get("method") == null ? "" : body.get("method").toString().trim().toUpperCase();
+        if (method.isEmpty()) {
+            method = reference.isEmpty() ? "CASH" : "MPESA";
+        }
+        if (!method.equals("CASH") && !method.equals("MPESA")) {
+            throw ApiException.bad("Say if he paid in cash or by M-Pesa");
+        }
+        if ("PAID_NOW".equals(how) && "MPESA".equals(method) && reference.isEmpty()) {
+            throw ApiException.bad("Type the M-Pesa code");
+        }
         if ("LET_GO".equals(how) && reason.isEmpty()) {
             throw ApiException.bad("Say why you are letting it go");
         }
@@ -372,8 +402,9 @@ public class HandinService {
                     "note", clip("Round " + run.get("runDate") + (run.get("vehicle") == null ? "" : " " + run.get("vehicle")) + ": " + label, 300));
         }
         db.exec("""
-                INSERT INTO delivery_settlements (tenant_id, run_id, what, how, amount, reason, reference, debt_id, by_user, by_name)
-                VALUES (:t, :r, :w, :h, :a, :why, :ref, :debt, :u, :n)""",
+                INSERT INTO delivery_settlements (tenant_id, run_id, what, how, amount, reason, reference, method, debt_id, by_user, by_name)
+                VALUES (:t, :r, :w, :h, :a, :why, :ref, :meth, :debt, :u, :n)""",
+                "meth", "PAID_NOW".equals(how) ? method : null,
                 "r", runId, "w", what, "h", how, "a", amount, "why", reason.isEmpty() ? null : reason,
                 "ref", reference.isEmpty() ? null : reference, "debt", debt, "n", me.name());
         String sum = kes(amount) + " of " + label + " on " + driver + "'s round of " + run.get("runDate");
@@ -409,15 +440,15 @@ public class HandinService {
         if (((Number) now.get("cashLeft")).doubleValue() > 0 || ((Number) now.get("goodsLeft")).doubleValue() > 0) {
             throw ApiException.bad("There is a gap that is not settled yet. The owner must settle it first");
         }
+        String unpriced = unpriced(chain(runId), goodsGapOf(run));
+        if (unpriced != null) {
+            throw ApiException.bad("Set a price for " + unpriced + " so the gap can be valued.");
+        }
         TenantContext.Caller me = TenantContext.caller();
         List<Map<String, Object>> stops = db.list("""
                 SELECT id, note_no, order_id, customer_name, cash_collected FROM delivery_stops
                 WHERE run_id = :r AND cash_collected > 0 ORDER BY sort""", "r", runId);
-        boolean needTill = false;
-        for (Map<String, Object> s : stops) {
-            needTill |= "OPEN".equals(db.value("SELECT status FROM orders WHERE id = :o", String.class, "o", s.get("orderId")));
-        }
-        if (needTill && db.value("SELECT count(*) FROM shifts WHERE user_id = :u AND status = 'OPEN'", Long.class) == 0) {
+        if (!stops.isEmpty() && db.value("SELECT count(*) FROM shifts WHERE user_id = :u AND status = 'OPEN'", Long.class) == 0) {
             throw ApiException.conflict("Open your till first, the cash goes into it.");
         }
         int n = db.exec("""
@@ -426,27 +457,79 @@ public class HandinService {
         if (n == 0) {
             throw ApiException.conflict("This round was already released");
         }
-        List<String> skipped = new ArrayList<>();
+        // Where the money really is. Only what reaches this person's drawer is CASH on his till; the rest is named for what it is.
+        List<Object[]> pools = new ArrayList<>();
+        BigDecimal counted = dec(run.get("countedCash"));
+        pools.add(new Object[]{"CASH", counted.min(expected(runId)), null});
+        List<Map<String, Object>> sets = db.list("SELECT * FROM delivery_settlements WHERE run_id = :r AND what = 'CASH' ORDER BY created_at, id", "r", runId);
+        for (Map<String, Object> st : sets) {
+            if ("PAID_NOW".equals(st.get("how"))) {
+                pools.add(new Object[]{"MPESA".equals(st.get("method")) ? "MPESA" : "CASH", dec(st.get("amount")), st.get("reference")});
+            }
+        }
+        for (String how : List.of("WAGE", "LET_GO")) {
+            BigDecimal sum = BigDecimal.ZERO;
+            for (Map<String, Object> st : sets) {
+                if (how.equals(st.get("how"))) {
+                    sum = sum.add(dec(st.get("amount")));
+                }
+            }
+            pools.add(new Object[]{"WAGE".equals(how) ? "WAITER" : "LET_GO", sum, null});
+        }
+        // Cash and M-Pesa first, then wage, then let go; each stop takes from the front, in stop order.
+        pools.sort(java.util.Comparator.comparingInt(x -> List.of("CASH", "MPESA", "WAITER", "LET_GO").indexOf((String) x[0])));
         for (Map<String, Object> s : stops) {
             BigDecimal cash = dec(s.get("cashCollected"));
             String dn = "DN-" + s.get("noteNo");
             UUID orderId = uuid(s.get("orderId"));
-            Map<String, Object> o = db.one("Order", "SELECT status, customer_id, total FROM orders WHERE id = :o FOR UPDATE", "o", orderId);
-            if ("OPEN".equals(o.get("status"))) {
-                orders.payCashHandIn(orderId, cash);
-            } else if ("CREDIT".equals(o.get("status")) && o.get("customerId") != null) {
-                // Paid on the customer's account: the balance goes down through the customer ledger.
-                BigDecimal onAccount = cash.min(dec(o.get("total")));
-                if (onAccount.signum() > 0) {
-                    crm.settle(uuid(o.get("customerId")), Map.<String, Object>of("amount", onAccount, "method", "CASH", "reference", dn));
+            List<Object[]> parts = new ArrayList<>();
+            for (Object[] pool : pools) {
+                BigDecimal take = cash.min((BigDecimal) pool[1]);
+                if (take.signum() > 0) {
+                    parts.add(new Object[]{pool[0], take, pool[2] != null ? pool[2] : ("WAITER".equals(pool[0]) || "LET_GO".equals(pool[0]) ? "Round " + dn : dn)});
+                    pool[1] = ((BigDecimal) pool[1]).subtract(take);
+                    cash = cash.subtract(take);
                 }
-            } else {
-                skipped.add(dn + " (" + s.get("customerName") + ")");
+            }
+            BigDecimal collected = dec(s.get("cashCollected"));
+            Map<String, Object> o = db.one("Order", "SELECT status, customer_id, total, paid FROM orders WHERE id = :o FOR UPDATE", "o", orderId);
+            BigDecimal room = BigDecimal.ZERO;
+            if ("OPEN".equals(o.get("status"))) {
+                room = dec(o.get("total")).subtract(dec(o.get("paid"))).max(BigDecimal.ZERO);
+            } else if ("CREDIT".equals(o.get("status")) && o.get("customerId") != null) {
+                room = dec(o.get("total"));
+            }
+            BigDecimal applied = BigDecimal.ZERO;
+            List<Map<String, Object>> pay = new ArrayList<>();
+            for (Object[] part : parts) {
+                BigDecimal x = ((BigDecimal) part[1]).min(room.subtract(applied));
+                if (x.signum() <= 0) {
+                    continue;
+                }
+                applied = applied.add(x);
+                if ("OPEN".equals(o.get("status"))) {
+                    pay.add(Map.of("method", part[0], "amount", x, "reference", String.valueOf(part[2])));
+                } else {
+                    orders.payOnAccountFromRound(orderId, uuid(o.get("customerId")), (String) part[0], x, String.valueOf(part[2]),
+                            "Paid to the driver, round " + dn);
+                }
+            }
+            if (!pay.isEmpty()) {
+                orders.payFromRound(orderId, pay);
+            }
+            BigDecimal unapplied = collected.subtract(applied);
+            if (unapplied.signum() > 0) {
+                boolean live = "OPEN".equals(o.get("status")) || "CREDIT".equals(o.get("status"));
+                activity.record("ROUND_CASH_UNAPPLIED", ActivityLog.CONCERN,
+                        kes(unapplied) + " of the money " + run.get("driverName") + " collected on " + dn + " (" + s.get("customerName")
+                                + ") was not put on the order, " + (live ? "it is more than the order still needs" : "the order was already paid or changed")
+                                + ". Check it.",
+                        orderId, null, unapplied, null, Map.of("roundId", runId.toString(), "noteNo", dn));
             }
         }
         activity.record("ROUND_RELEASED", ActivityLog.INFO,
                 me.name() + " released " + run.get("driverName") + "'s round of " + run.get("runDate") + ". The cash is recorded on the orders."
-                        + (skipped.isEmpty() ? "" : " Not recorded, the order was no longer open: " + String.join(", ", skipped) + "."),
+                       ,
                 null, null, null, null, Map.of("roundId", runId.toString(), "driver", String.valueOf(run.get("driverName"))));
         return handin(runId);
     }
@@ -461,7 +544,8 @@ public class HandinService {
             List<Map<String, Object>> chain = chain(runId);
             boolean needed = returnsNeeded(run, chain);
             Map<String, Object> view = new LinkedHashMap<>();
-            view.put("status", run.get("status"));
+            view.put("status", RoundsService.shownStatus(run));
+            view.put("handinRequired", run.get("handinRequired"));
             view.put("returnsNeeded", needed);
             view.put("returnsDone", returnsDone(run, needed));
             view.put("returnedByName", run.get("returnedByName"));
@@ -492,9 +576,21 @@ public class HandinService {
         }
         // The driver sees what to hand in and when it was released, not the gaps.
         Map<String, Object> mine = new LinkedHashMap<>();
-        for (String k : List.of("status", "expectedCash", "stops", "returnsNeeded", "returnsDone", "returnedByName", "releasedByName", "releasedAt")) {
+        for (String k : List.of("status", "handinRequired", "expectedCash", "stops", "returnsNeeded", "returnsDone", "returnedByName", "releasedByName", "releasedAt")) {
             mine.put(k, full.get(k));
         }
+        // What was settled against him, so he knows; not the counts or the gaps.
+        List<Map<String, Object>> his = new ArrayList<>();
+        for (Object x : (List<?>) full.get("settlements")) {
+            Map<?, ?> st = (Map<?, ?>) x;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("what", st.get("what"));
+            m.put("how", st.get("how"));
+            m.put("amount", st.get("amount"));
+            m.put("reason", st.get("reason"));
+            his.add(m);
+        }
+        mine.put("settlements", his);
         mine.put("canRelease", false);
         return mine;
     }
@@ -504,6 +600,7 @@ public class HandinService {
         BigDecimal expected = expected(runId);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", RoundsService.shownStatus(run));
+        out.put("handinRequired", run.get("handinRequired"));
         out.put("expectedCash", expected.doubleValue());
         List<Map<String, Object>> stops = new ArrayList<>();
         for (Map<String, Object> s : db.list("""
@@ -557,7 +654,7 @@ public class HandinService {
         out.put("goodsLeft", goodsLeft.doubleValue());
         boolean back = "BACK".equals(run.get("status")) && run.get("acceptedAt") != null && !Boolean.FALSE.equals(run.get("handinRequired"));
         boolean mineRound = TenantContext.userId().toString().equals(String.valueOf(run.get("driverUserId")));
-        out.put("canRelease", back && !mineRound && counted != null && done && cashLeft.signum() == 0 && goodsLeft.signum() == 0
+        out.put("canRelease", back && !mineRound && counted != null && done && unpriced(chain, gaps) == null && cashLeft.signum() == 0 && goodsLeft.signum() == 0
                 && Set.of("OWNER", "MANAGER").contains(TenantContext.caller().role()));
         out.put("releasedByName", run.get("releasedByName"));
         out.put("releasedAt", run.get("releasedAt"));

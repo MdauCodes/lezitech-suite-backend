@@ -606,6 +606,34 @@ public class OrderService {
         return payInternal(orderId, new Body(Map.of("payments", List.of(Map.of("method", "CASH", "amount", amount)))), false, true);
     }
 
+    /**
+     * Cash a supply driver collected at the door, recorded when the office releases the round. The parts are already split by where
+     * the money really is (cash in the till, M-Pesa, taken from his wage, let go); the caller has checked an open till. An 18+ check
+     * at the door is not repeated here, the same as for a rider's hand-in.
+     */
+    public Map<String, Object> payFromRound(UUID orderId, List<Map<String, Object>> parts) {
+        noteAgeSkipped(orderId, "the driver collected the money on a supply round");
+        return payInternal(orderId, new Body(Map.of("payments", parts)), false, true);
+    }
+
+    /**
+     * The same money for an order that is already on the customer's account: the account goes down by what was paid, through the
+     * customer ledger, and the payment carries the releaser's till. The sale's own credit payment is lowered by the same amount, so
+     * the sale is not counted twice in the takings.
+     */
+    public void payOnAccountFromRound(UUID orderId, UUID customerId, String method, BigDecimal amount, String reference, String note) {
+        db.value("SELECT 1 FROM customers WHERE id = :c FOR UPDATE", Integer.class, "c", customerId);
+        db.exec("UPDATE customers SET balance = balance - :a WHERE id = :c", "c", customerId, "a", amount);
+        customerLedger.record(customerId, "PAYMENT", amount.negate(), orderId, method, reference, note);
+        UUID shift = db.value("SELECT id FROM shifts WHERE user_id = :u AND status = 'OPEN' LIMIT 1", UUID.class);
+        db.exec("""
+                INSERT INTO payments (tenant_id, order_id, shift_id, method, amount, reference, user_id)
+                VALUES (:t, :o, :shift, :m, :a, :ref, :u)""", "o", orderId, "shift", shift, "m", method, "a", amount, "ref", reference);
+        db.exec("""
+                INSERT INTO payments (tenant_id, order_id, method, amount, kind, refund_reason, user_id)
+                VALUES (:t, :o, 'CREDIT', :a, 'ADJUST', :why, :u)""", "o", orderId, "a", amount.negate(), "why", note);
+    }
+
     private Map<String, Object> payInternal(UUID orderId, Body b, boolean allowDeposit, boolean skipAge) {
         Map<String, Object> o = requireOpen(orderId);
         if ("QUOTE".equals(o.get("kind"))) {

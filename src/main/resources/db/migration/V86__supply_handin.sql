@@ -36,6 +36,7 @@ CREATE TABLE delivery_settlements (
     amount     numeric(14,2) NOT NULL CHECK (amount > 0),
     reason     varchar(300),
     reference  varchar(60),
+    method     varchar(5) CHECK (method IN ('CASH', 'MPESA')),
     debt_id    uuid,
     by_user    uuid,
     by_name    varchar(120),

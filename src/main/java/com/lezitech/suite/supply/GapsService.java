@@ -71,8 +71,8 @@ public class GapsService {
         } else if (to == null) {
             to = from.isAfter(today) ? from : today;
         }
-        if (to.isBefore(from) || from.isBefore(to.minusDays(366))) {
-            throw ApiException.bad("Choose up to a year, with the start before the end");
+        if (to.isBefore(from) || from.isBefore(to.minusDays(92))) {
+            throw ApiException.bad("Choose up to three months, with the start before the end");
         }
         List<Map<String, Object>> runs = db.list("""
                 SELECT * FROM delivery_runs WHERE run_date BETWEEN :f AND :t AND status IN ('BACK', 'CLOSED') AND accepted_at IS NOT NULL
@@ -91,10 +91,10 @@ public class GapsService {
                                      WHERE s.run_id = rl.run_id AND sl.item_id = rl.item_id AND s.status IN ('CONFIRMED', 'PART')), 0) AS delivered,
                            coalesce((SELECT sum(sl.qty_sent_back) FROM delivery_stop_lines sl JOIN delivery_stops s ON s.id = sl.stop_id
                                      WHERE s.run_id = rl.run_id AND sl.item_id = rl.item_id AND s.status IN ('CONFIRMED', 'PART')), 0) AS sent_back,
-                           coalesce((SELECT sum(sl.qty_sent * coalesce(ol.unit_price, 0)) / nullif(sum(sl.qty_sent), 0)
+                           coalesce(nullif((SELECT sum(sl.qty_sent * coalesce(ol.unit_price, 0)) / nullif(sum(sl.qty_sent), 0)
                                      FROM delivery_stop_lines sl JOIN delivery_stops s ON s.id = sl.stop_id
                                      LEFT JOIN order_lines ol ON ol.id = sl.order_line_id
-                                     WHERE s.run_id = rl.run_id AND sl.item_id = rl.item_id AND s.status <> 'CANCELLED'), 0) AS price,
+                                     WHERE s.run_id = rl.run_id AND sl.item_id = rl.item_id AND s.status <> 'CANCELLED'), 0), nullif(i.price, 0), 0) AS price,
                            (SELECT string_agg(DISTINCT s.received_by_name, ', ') FROM delivery_stops s WHERE s.run_id = rl.run_id AND s.received_by_name IS NOT NULL) AS clerks
                     FROM delivery_run_lines rl LEFT JOIN items i ON i.id = rl.item_id WHERE rl.run_id = :r ORDER BY rl.name""", "r", run.get("id"))) {
                 String key = c.get("itemId").toString();
