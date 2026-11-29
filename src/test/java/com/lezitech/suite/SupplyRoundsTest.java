@@ -274,6 +274,7 @@ class SupplyRoundsTest extends IntegrationTest {
         assertThat(ok.status()).as(ok.body().toString()).isEqualTo(200);
         assertThat(ok.at("/status").asText()).isEqualTo("CONFIRMED");
         assertThat(ok.at("/confirmedVia").asText()).isEqualTo("CODE");
+        assertThat(ok.at("/receivedByName").asText()).as("the customer, not 'Client, by code'").isNotBlank().isEqualTo(ok.at("/customerName").asText());
         assertThat(ok.at("/cashCollected").asDouble()).isEqualTo(1200);
         assertThat(get("/orders/" + order.get("id").asText(), owner).at("/total").asDouble()).isEqualTo(total);
         assertThat(post("/rounds/stops/" + stop + "/code", joe.token(), Map.of("code", fresh)).status()).isEqualTo(409);

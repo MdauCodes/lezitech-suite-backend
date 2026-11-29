@@ -177,6 +177,11 @@ class SupplyHandinTest extends IntegrationTest {
         String runId = run.get("id").asText();
         assertThat(run.at("/weighReturns").asBoolean()).isTrue();
         assertThat(run.at("/handinRequired").asBoolean()).isTrue();
+        String unit = item.get("unit").asText();
+        assertThat(unit).isNotBlank();
+        assertThat(run.at("/load/0/unit").asText()).isEqualTo(unit);
+        assertThat(run.at("/stops/0/lines/0/unit").asText()).isEqualTo(unit);
+        assertThat(run.at("/totals/0/unit").asText()).isEqualTo(unit);
 
         // Stop 1 (open order): 7 received, 1 sent back, 2 missing. Stop 2 (account): 8 received, 2 sent back.
         deliver(joe, run, 0, 7, 1, 10);
@@ -340,6 +345,9 @@ class SupplyHandinTest extends IntegrationTest {
         assertThat(it.at("/steps/2/qty").asDouble()).isEqualTo(15);
         assertThat(it.at("/steps/3/step").asText()).isEqualTo("SENT_BACK");
         assertThat(it.at("/steps/3/qty").asDouble()).isEqualTo(3);
+        assertThat(it.at("/unit").asText()).isEqualTo(unit);
+        assertThat(it.at("/steps/2/who").asText()).as("only clerks whose stop had the item").isEqualTo("Grace");
+        assertThat(it.at("/steps/3/who").asText()).isEqualTo("Grace");
         assertThat(it.at("/steps/4/step").asText()).isEqualTo("RETURNED");
         assertThat(it.at("/steps/4/qty").asDouble()).isEqualTo(2);
         assertThat(it.at("/gaps")).hasSize(2);

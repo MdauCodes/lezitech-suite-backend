@@ -488,12 +488,20 @@ public class RoundsService {
         }
         out.put("status", shownStatus(r));
         out.put("handinRequired", r.get("handinRequired"));
+        Map<String, Object> units = new LinkedHashMap<>();
+        for (Map<String, Object> u : db.list("""
+                SELECT i.id, i.unit FROM items i WHERE i.id IN (
+                  SELECT item_id FROM delivery_run_lines WHERE run_id = :r
+                  UNION SELECT sl.item_id FROM delivery_stop_lines sl JOIN delivery_stops s ON s.id = sl.stop_id WHERE s.run_id = :r)""", "r", runId)) {
+            units.put(String.valueOf(u.get("id")), u.get("unit"));
+        }
         List<Map<String, Object>> load = new ArrayList<>();
         List<Map<String, Object>> runLines = db.list("SELECT * FROM delivery_run_lines WHERE run_id = :r ORDER BY name, id", "r", runId);
         for (Map<String, Object> l : runLines) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("itemId", l.get("itemId"));
             m.put("name", l.get("name"));
+            m.put("unit", l.get("itemId") == null ? null : units.get(l.get("itemId").toString()));
             m.put("qtyPlanned", num(l.get("qtyPlanned")));
             m.put("qtyLoaded", l.get("qtyLoaded") == null ? null : num(l.get("qtyLoaded")));
             load.add(m);
@@ -536,6 +544,7 @@ public class RoundsService {
                 x.put("lineId", l.get("id"));
                 x.put("itemId", l.get("itemId"));
                 x.put("name", l.get("name"));
+                x.put("unit", l.get("itemId") == null ? null : units.get(l.get("itemId").toString()));
                 x.put("qtySent", num(l.get("qtySent")));
                 x.put("qtyReceived", l.get("qtyReceived") == null ? null : num(l.get("qtyReceived")));
                 x.put("qtySentBack", num(l.get("qtySentBack")));
@@ -557,6 +566,7 @@ public class RoundsService {
             Map<String, Object> t = new LinkedHashMap<>();
             t.put("itemId", l.get("itemId"));
             t.put("name", l.get("name"));
+            t.put("unit", l.get("itemId") == null ? null : units.get(l.get("itemId").toString()));
             t.put("loaded", l.get("qtyLoaded") == null ? null : num(l.get("qtyLoaded")));
             t.put("received", sum[0].doubleValue());
             t.put("sentBack", sum[1].doubleValue());
@@ -716,7 +726,7 @@ public class RoundsService {
         for (Map<String, Object> l : db.list("SELECT id, qty_sent FROM delivery_stop_lines WHERE stop_id = :s", "s", stopId)) {
             lines.add(Map.of("id", uuid(l.get("id")), "received", l.get("qtySent"), "sentBack", BigDecimal.ZERO, "reason", ""));
         }
-        confirm(s, lines, "CODE", "Client, by code", null, cash, null);
+        confirm(s, lines, "CODE", String.valueOf(s.get("customerName")), null, cash, null);
         return new CodeResult(true, "Confirmed. Everything counted as received.", stopDetail(stopId));
     }
 
@@ -761,7 +771,12 @@ public class RoundsService {
         List<Map<String, Object>> lines = new ArrayList<>();
         List<Map<String, Object>> got = new ArrayList<>();
         for (Map<String, Object> l : db.list("SELECT * FROM delivery_stop_lines WHERE stop_id = :s ORDER BY pos", "s", id)) {
-            lines.add(Map.of("lineId", l.get("id"), "name", l.get("name"), "qtySent", num(l.get("qtySent"))));
+            Map<String, Object> pl = new LinkedHashMap<>();
+            pl.put("lineId", l.get("id"));
+            pl.put("name", l.get("name"));
+            pl.put("unit", l.get("itemId") == null ? null : db.value("SELECT unit FROM items WHERE id = :i", String.class, "i", l.get("itemId")));
+            pl.put("qtySent", num(l.get("qtySent")));
+            lines.add(pl);
             Map<String, Object> g = new LinkedHashMap<>();
             g.put("lineId", l.get("id"));
             g.put("qtyReceived", l.get("qtyReceived") == null ? null : num(l.get("qtyReceived")));
@@ -869,6 +884,7 @@ public class RoundsService {
     private void confirm(Map<String, Object> stop, List<Map<String, Object>> lines, String via, String receivedBy, String signature, BigDecimal cash,
                          String linkHash) {
         UUID stopId = uuid(stop.get("id"));
+        String byText = "CODE".equals(via) ? receivedBy + " with the code read to the driver" : receivedBy;
         // Locked first: a resend, an address change or a second confirmation waits here and then finds the stop already settled.
         db.value("SELECT 1 FROM delivery_stops WHERE id = :s FOR UPDATE", Integer.class, "s", stopId);
         Map<UUID, Map<String, Object>> sent = new LinkedHashMap<>();
@@ -942,7 +958,7 @@ public class RoundsService {
             if (missing.signum() > 0) {
                 activity.record("DELIVERY_SHORT", ActivityLog.CONCERN,
                         "Short on " + dn + " to " + client + ": " + qty(got) + " of " + qty(full) + " x " + was.get("name") + " received, "
-                                + qty(missing) + " not accounted for (driver " + driver + ", confirmed by " + receivedBy + ", KES "
+                                + qty(missing) + " not accounted for (driver " + driver + ", confirmed by " + byText + ", KES "
                                 + missing.multiply(price).setScale(0, RoundingMode.HALF_UP) + ")",
                         orderId, itemId, missing.multiply(price), null,
                         Map.of("noteNo", dn, "driver", driver, "qtySent", full, "qtyReceived", got, "qtySentBack", back));
@@ -950,7 +966,7 @@ public class RoundsService {
             if (back.signum() > 0) {
                 activity.record("DELIVERY_SENT_BACK", ActivityLog.NOTICE,
                         client + " sent back " + qty(back) + " x " + was.get("name") + " on " + dn + " (" + reason + "; driver "
-                                + driver + ", confirmed by " + receivedBy + ")",
+                                + driver + ", confirmed by " + byText + ")",
                         orderId, itemId, back.multiply(price), null, Map.of("noteNo", dn, "driver", driver, "reason", reason));
             }
             if (open && was.get("orderLineId") != null) {
@@ -968,7 +984,7 @@ public class RoundsService {
                 db.value("SELECT 1 FROM customers WHERE id = :c FOR UPDATE", Integer.class, "c", customerId);
                 db.exec("UPDATE customers SET balance = balance - :d WHERE id = :c", "c", customerId, "d", drop);
                 customerLedger.record(customerId, "REFUND", drop.negate(), orderId, null, null,
-                        "Delivery " + dn + " short, confirmed by " + receivedBy);
+                        "Delivery " + dn + " short, confirmed by " + byText);
                 db.exec("""
                         INSERT INTO payments (tenant_id, order_id, method, amount, kind, refund_reason, user_id)
                         VALUES (:t, :o, 'CREDIT', :a, 'ADJUST', :why, cast(:u as uuid))""",
@@ -999,7 +1015,7 @@ public class RoundsService {
         }
         if (!unbilledLines.isEmpty()) {
             activity.record("DELIVERY_NOT_BILLED_RIGHT", ActivityLog.CONCERN,
-                    "Order " + order.get("number") + " was already paid or closed when " + receivedBy + " confirmed " + dn + ": short "
+                    "Order " + order.get("number") + " was already paid or closed when " + receivedBy + " confirmed " + dn + ("CODE".equals(via) ? " with the code" : "") + ": short "
                             + String.join(", ", unbilledLines) + " (KES " + unbilled.setScale(0, RoundingMode.HALF_UP) + "). Make a credit or refund.",
                     orderId, null, unbilled, null, Map.of("noteNo", dn, "short", unbilledLines));
         }

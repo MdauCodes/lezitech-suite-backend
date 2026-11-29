@@ -160,6 +160,7 @@ public class HandinService {
         Map<String, Object> g = new LinkedHashMap<>();
         g.put("itemId", c.get("itemId"));
         g.put("name", c.get("name"));
+        g.put("unit", c.get("unit"));
         g.put("qty", qty.doubleValue());
         g.put("value", money(qty.multiply(price)).doubleValue());
         g.put("kind", kind);
@@ -567,6 +568,7 @@ public class HandinService {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("itemId", c.get("itemId"));
                 m.put("name", c.get("name"));
+                m.put("unit", c.get("unit"));
                 m.put("sentBack", dec(c.get("sentBack")).doubleValue());
                 m.put("returned", c.get("qtyReturned") == null ? null : dec(c.get("qtyReturned")).doubleValue());
                 lines.add(m);

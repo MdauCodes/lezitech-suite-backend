@@ -95,7 +95,10 @@ public class GapsService {
                                      FROM delivery_stop_lines sl JOIN delivery_stops s ON s.id = sl.stop_id
                                      LEFT JOIN order_lines ol ON ol.id = sl.order_line_id
                                      WHERE s.run_id = rl.run_id AND sl.item_id = rl.item_id AND s.status <> 'CANCELLED'), 0), nullif(i.price, 0), 0) AS price,
-                           (SELECT string_agg(DISTINCT s.received_by_name, ', ') FROM delivery_stops s WHERE s.run_id = rl.run_id AND s.received_by_name IS NOT NULL) AS clerks
+                           (SELECT string_agg(DISTINCT s.received_by_name, ', ') FROM delivery_stops s JOIN delivery_stop_lines sl ON sl.stop_id = s.id
+                            WHERE s.run_id = rl.run_id AND sl.item_id = rl.item_id AND sl.qty_received > 0 AND s.received_by_name IS NOT NULL) AS clerks_got,
+                           (SELECT string_agg(DISTINCT s.received_by_name, ', ') FROM delivery_stops s JOIN delivery_stop_lines sl ON sl.stop_id = s.id
+                            WHERE s.run_id = rl.run_id AND sl.item_id = rl.item_id AND sl.qty_sent_back > 0 AND s.received_by_name IS NOT NULL) AS clerks_back
                     FROM delivery_run_lines rl LEFT JOIN items i ON i.id = rl.item_id WHERE rl.run_id = :r ORDER BY rl.name""", "r", run.get("id"))) {
                 String key = c.get("itemId").toString();
                 Map<String, Object> item = items.computeIfAbsent(key, k -> {
@@ -125,11 +128,11 @@ public class GapsService {
                     w.get("LOADED").add(run.get("loadedByName").toString());
                 }
                 w.get("ACCEPTED").add(String.valueOf(run.get("driverName")));
-                if (c.get("clerks") != null && delivered.signum() > 0) {
-                    w.get("DELIVERED").add(c.get("clerks").toString());
+                if (c.get("clerksGot") != null && delivered.signum() > 0) {
+                    w.get("DELIVERED").add(c.get("clerksGot").toString());
                 }
-                if (c.get("clerks") != null && back.signum() > 0) {
-                    w.get("SENT_BACK").add(c.get("clerks").toString());
+                if (c.get("clerksBack") != null && back.signum() > 0) {
+                    w.get("SENT_BACK").add(c.get("clerksBack").toString());
                 }
                 if (weighs && run.get("returnedByName") != null) {
                     w.get("RETURNED").add(run.get("returnedByName").toString());
