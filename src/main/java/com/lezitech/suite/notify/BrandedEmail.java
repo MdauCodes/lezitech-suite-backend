@@ -65,9 +65,18 @@ public class BrandedEmail {
 
     /** Black or white text, whichever reads better on this colour. */
     public static String inkOn(String hex) {
+        // Whichever of dark ink or white reads better on this colour (WCAG contrast), the same rule as the app's
+        // readableInk. The old brightness cut-off put white text on bright greens and yellows (about 1.8:1).
         int[] c = rgb(hex);
-        double l = (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255;
-        return l > 0.6 ? "#101415" : "#ffffff";
+        double l = 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+        double onWhite = 1.05 / (l + 0.05);
+        double onInk = (l + 0.05) / (0.0067 + 0.05); // #101415 has a luminance of about 0.0067
+        return onInk >= onWhite ? "#101415" : "#ffffff";
+    }
+
+    private static double lin(int v) {
+        double s = v / 255.0;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
     }
 
     /** A very light wash of the brand colour for the page around the card. */

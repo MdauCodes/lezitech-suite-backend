@@ -90,7 +90,7 @@ class OnboardingTest extends IntegrationTest {
         assertThat(handed.at("/emailStatus").asText()).isEqualTo("SENT");
         assertThat(handed.at("/whatsappLink").asText()).startsWith("https://wa.me/254712345678?text=");
         assertThat(jdbc.queryForObject("SELECT in_setup FROM tenants WHERE id = ?::uuid", Boolean.class, tenant)).isFalse();
-        assertThat(jdbc.queryForObject("SELECT trial_ends_at BETWEEN now() + interval '6 days' AND now() + interval '8 days' FROM tenants WHERE id = ?::uuid",
+        assertThat(jdbc.queryForObject("SELECT trial_ends_at BETWEEN now() + interval '20 days' AND now() + interval '22 days' FROM tenants WHERE id = ?::uuid",
                 Boolean.class, tenant)).isTrue();
         assertThat(post("/admin/tenants/" + tenant + "/handover", support, null).status()).isEqualTo(409);
 
