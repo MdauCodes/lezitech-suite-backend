@@ -531,7 +531,7 @@ public class Oversight {
             """;
 
     /** A search term as a LIKE pattern with its wildcards escaped (the same rule as the plain Workspaces list); under 2 letters means no search. */
-    private static String like(String q) {
+    static String like(String q) {
         String term = q == null ? null : q.trim();
         return term == null || term.length() < 2 ? null : "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
     }
