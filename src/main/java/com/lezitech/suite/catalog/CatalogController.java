@@ -553,7 +553,9 @@ public class CatalogController {
         }
         // A size or colour of another product: "Group" names the product, "Size" and/or "Colour" say which one.
         UUID variant = b.has("group") && (b.has("size") || b.has("colour")) ? variantRow(b, catId, kind) : null;
-        UUID existing = variant != null ? variant : db.value("SELECT id FROM items WHERE lower(name) = lower(:name) OR (barcode IS NOT NULL AND barcode = :barcode) LIMIT 1",
+        UUID existing = variant != null ? variant : db.value("""
+                SELECT id FROM items WHERE lower(trim(name)) = lower(trim(:name)) OR (barcode IS NOT NULL AND barcode = :barcode)
+                ORDER BY (lower(trim(name)) = lower(trim(:name))) DESC, active DESC, id LIMIT 1""",
                 UUID.class, "name", b.str("name"), "barcode", b.str("barcode", null));
         b = inItsUnit(b, variant, existing);
         UUID id;
@@ -635,7 +637,7 @@ public class CatalogController {
     @SuppressWarnings("unchecked")
     private UUID variantRow(Body b, UUID catId, String kind) {
         String group = b.str("group").trim();
-        UUID fam = db.value("SELECT id FROM items WHERE lower(name) = lower(:g) AND variant_of IS NULL ORDER BY active DESC LIMIT 1",
+        UUID fam = db.value("SELECT id FROM items WHERE lower(trim(name)) = lower(trim(:g)) AND variant_of IS NULL ORDER BY active DESC, id LIMIT 1",
                 UUID.class, "g", group);
         if (fam == null) {
             fam = db.insert("INSERT INTO items (tenant_id, name, kind, category_id, track_stock, variant_axes) VALUES (:t, :g, :kind, :cat, false, '[]'::jsonb) RETURNING id",

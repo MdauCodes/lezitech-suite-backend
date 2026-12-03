@@ -78,6 +78,18 @@ class ImportRowsTest extends IntegrationTest {
     }
 
     @Test
+    void aNameMatchWinsOverABarcodeMatchOnAnotherProduct() {
+        String owner = token(signup("retail"));
+        rows(owner, Map.of("name", "Zz Match A", "price", 10), Map.of("name", "Zz Match B", "price", 20, "barcode", "6001234500099"));
+        // The row is A by name and B by barcode: A is the one it lands on (it cannot take B's barcode, so it is named and left out), and B is never touched.
+        Res r = rows(owner, Map.of("name", " zz match a ", "price", 55, "barcode", "6001234500099"), Map.of("name", "Zz Match A", "price", 66));
+        assertThat(r.at("/skipped").asInt()).isEqualTo(1);
+        assertThat(r.at("/rowProblems/0").asText()).containsIgnoringCase("zz match a");
+        assertThat(named(owner, "Zz Match A").at("/price").asDouble()).isEqualTo(66);
+        assertThat(named(owner, "Zz Match B").at("/price").asDouble()).isEqualTo(20);
+    }
+
+    @Test
     void aMenuIsNotCountedAsStockButItsSodasAre() {
         String owner = token(signup("restaurant"));
         rows(owner, Map.of("name", "Zz Pilau", "price", 250, "stock", 0), Map.of("name", "Zz Soda", "price", 80, "stock", 24),
