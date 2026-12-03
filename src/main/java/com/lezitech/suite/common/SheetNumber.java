@@ -37,7 +37,8 @@ public final class SheetNumber {
 
     /** False when the cell counts in another unit than the one it is sold by: "50 kg" of something sold by the bag. */
     public static boolean fits(Object cell, String soldBy) {
-        String row = soldBy(soldBy), s = clean(cell);
+        // "50kg bag" starts with a figure but is a unit all the same; "20" is not one.
+        String row = soldBy(soldBy) != null ? soldBy(soldBy) : clean(soldBy).matches(".*[a-z].*") ? clean(soldBy) : null, s = clean(cell);
         Matcher said = SAID.matcher(s);
         if (row == null || !said.find() || s.matches(".*(?<![a-z])" + forms(row) + "\\.?$")) {
             return true;

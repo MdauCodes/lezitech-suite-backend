@@ -44,14 +44,14 @@ class SheetNumberTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {"50 kgs | kg | 50", "12 pcs | piece | 12", "12 pcs | | 12", "12 pcs | bottle | 12", "KES 120/= per kg | Kg. | 120", "12 units | each | 12",
             "KES 900 each | carton | 900", "5 crates | crate | 5", "40 | bag | 40", "3.5 litres | L | 3.5", "5 sq metres | sq metre | 5", "120 per kg | per kg | 120",
-            "120 per kg | 1 kg | 120", "5 boxes | box | 5", "5 bag | bags | 5", "5 box | Boxes | 5", "1,200 | box | 1200", "12 pcs | bag | 12"})
+            "120 per kg | 1 kg | 120", "5 boxes | box | 5", "5 bag | bags | 5", "5 box | Boxes | 5", "1,200 | box | 1200", "12 pcs | bag | 12", "12 pcs | 500ml | 12", "120 | 20 | 120"})
     void theUnitInTheCellFitsTheRows(String cell, String unit, String want) {
         assertThat(SheetNumber.read(cell, unit)).isEqualByComparingTo(want);
         assertThat(SheetNumber.fits(cell, unit)).isTrue();
     }
 
     @ParameterizedTest
-    @CsvSource(delimiter = '|', value = {"50 kg | bag", "50\u00a0kg | bag", "50kgs | pc", "12 pcs | carton", "12 pcs | kg", "30 pcs | tray", "KES 120/= per kg | bag", "120/kg | g"})
+    @CsvSource(delimiter = '|', value = {"50 kg | bag", "50 kg | 50kg bag", "120 per kg | 90 kg bag", "50\u00a0kg | bag", "50kgs | pc", "12 pcs | carton", "12 pcs | kg", "30 pcs | tray", "KES 120/= per kg | bag", "120/kg | g"})
     void anotherUnitDoesNotFit(String cell, String unit) {
         assertThat(SheetNumber.fits(cell, unit)).isFalse();
     }

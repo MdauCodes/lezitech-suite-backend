@@ -53,10 +53,13 @@ class ImportRowsTest extends IntegrationTest {
     @Test
     void fiftyKilosAreNotFiftyBags() {
         String owner = token(signup("retail"));
-        Res r = rows(owner, Map.of("name", "Zz Cement", "price", 800, "unit", "bag", "stock", 4), Map.of("name", "Zz Beans", "price", "KES 120 per kg", "stock", 30));
+        Res r = rows(owner, Map.of("name", "Zz Cement", "price", 800, "unit", "bag", "stock", 4), Map.of("name", "Zz Beans", "price", "KES 120 per kg", "stock", 30),
+                Map.of("group", "Zz Maize", "size", "Big", "price", 4000, "unit", "bag", "stock", 2), Map.of("group", "Zz Rice", "size", "Long", "price", "150 per kg", "stock", "9 kg"));
         assertThat(r.at("/skipped").asInt()).isZero();
         assertThat(named(owner, "Zz Beans").at("/unit").asText()).isEqualTo("kg");
-        r = rows(owner, Map.of("name", "Zz Cement", "stock", "50 kg"), Map.of("name", "Zz Beans", "stock", "25 kgs"));
+        r = rows(owner, Map.of("name", "Zz Cement", "stock", "50 kg"), Map.of("name", "Zz Beans", "stock", "25 kgs"), Map.of("group", "Zz Maize", "size", "Big", "stock", "90 kg"));
+        assertThat(r.at("/skipped").asInt()).isEqualTo(2);
+        assertThat(named(owner, "Zz Rice Long").at("/unit").asText()).isEqualTo("kg");
         assertThat(r.at("/rowProblems/0").asText()).isEqualTo("Zz Cement: its number you have says \"50 kg\", but it is sold by the bag");
         assertThat(named(owner, "Zz Cement").at("/onHand").asDouble()).isEqualTo(4);
         assertThat(named(owner, "Zz Beans").at("/onHand").asDouble()).isEqualTo(25);

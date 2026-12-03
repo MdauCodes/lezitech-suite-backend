@@ -502,9 +502,11 @@ public class CatalogController {
         Map<String, String> typed = (Map<String, String>) b.raw("typed");
         String unit = b.str("unit", null);
         if (unit == null || unit.isBlank()) {
-            unit = variant != null ? null : existing != null ? db.value("SELECT unit FROM items WHERE id = :id", String.class, "id", existing)
-                    : typed.values().stream().map(SheetNumber::measureIn).filter(java.util.Objects::nonNull).findFirst().orElse(null);
-            if (existing == null && unit != null) {
+            String measure = typed.values().stream().map(SheetNumber::measureIn).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+            unit = existing == null ? measure : db.value("SELECT unit FROM items WHERE id = :id", String.class, "id", existing);
+            // A size made a moment ago has only the unit every item starts with.
+            if (measure != null && (existing == null || variant != null && "pc".equals(unit))) {
+                unit = measure;
                 b = b.with("unit", unit);
             }
         }
