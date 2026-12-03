@@ -3,8 +3,12 @@ package com.lezitech.suite.crm;
 import com.lezitech.suite.common.ApiException;
 import com.lezitech.suite.common.Body;
 import com.lezitech.suite.common.Db;
+import com.lezitech.suite.common.SheetNumber;
 import com.lezitech.suite.tenant.TenantContext;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -103,23 +107,57 @@ public class CrmController {
         return db.one("Customer", "SELECT * FROM customers WHERE id = :id", "id", id);
     }
 
+    /** Each row stands alone: one that can't go in is named and left out, and the others still go in. */
     @PostMapping("/customers/import")
     public Map<String, Object> importCustomers(@RequestBody Map<String, Object> raw) {
         int n = 0;
+        List<String> rowProblems = new java.util.ArrayList<>();
+        TransactionStatus tx = TransactionAspectSupport.currentTransactionStatus();
         for (Map<String, Object> r : new Body(raw).list("rows")) {
             Body b = new Body(r);
             if (!b.has("name")) {
                 continue;
             }
-            db.exec("""
-                    INSERT INTO customers (tenant_id, name, phone, email, company, kind, credit_limit)
-                    VALUES (:t, :name, :phone, :email, :company, :kind, :credit)""",
-                    "name", b.str("name"), "phone", b.str("phone", null), "email", b.str("email", null),
-                    "company", b.str("company", null), "kind", b.str("kind", "RETAIL").toUpperCase(),
-                    "credit", b.num("creditLimit", BigDecimal.ZERO));
-            n++;
+            Object before = tx.createSavepoint();
+            String problem = null;
+            try {
+                BigDecimal credit = BigDecimal.ZERO;
+                if (b.has("creditLimit")) {
+                    String cell = b.raw("creditLimit").toString().trim();
+                    String shown = cell.length() > 40 ? cell.substring(0, 40) : cell;
+                    try {
+                        BigDecimal read = SheetNumber.read(cell, null);
+                        credit = read == null ? BigDecimal.ZERO : read;
+                    } catch (IllegalArgumentException e) {
+                        throw ApiException.bad("we can't read its credit limit, \"" + shown + "\"");
+                    }
+                    if (credit.signum() < 0) {
+                        throw ApiException.bad("its credit limit is below zero");
+                    }
+                    if (credit.compareTo(new BigDecimal("10000000000")) >= 0) {
+                        throw ApiException.bad("its credit limit is too big");
+                    }
+                }
+                db.exec("""
+                        INSERT INTO customers (tenant_id, name, phone, email, company, kind, credit_limit)
+                        VALUES (:t, :name, :phone, :email, :company, :kind, :credit)""",
+                        "name", b.str("name"), "phone", b.str("phone", null), "email", b.str("email", null),
+                        "company", b.str("company", null), "kind", b.str("kind", "RETAIL").toUpperCase(),
+                        "credit", credit);
+                n++;
+            } catch (ApiException e) {
+                problem = e.getMessage();
+            } catch (DataIntegrityViolationException e) {
+                problem = "something in this row is too long or is not allowed";
+            }
+            if (problem != null) {
+                tx.rollbackToSavepoint(before);
+                String name = b.str("name");
+                rowProblems.add((name.length() > 80 ? name.substring(0, 80) : name) + ": " + problem);
+            }
+            tx.releaseSavepoint(before);
         }
-        return Map.of("created", n);
+        return Map.of("created", n, "skipped", rowProblems.size(), "rowProblems", rowProblems.stream().limit(200).toList());
     }
 
     // ---------- suppliers ----------

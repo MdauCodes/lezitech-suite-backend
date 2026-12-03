@@ -466,12 +466,34 @@ public class CatalogController {
                 typed.put(k, b.raw(k).toString().trim());
             }
         });
+        if (b.has("taxRate")) {
+            row.put("taxRate", readVat(b.raw("taxRate")));
+        }
         IMPORT_LENGTHS.forEach((k, max) -> {
             if (b.str(k, "").length() > max) {
                 throw ApiException.bad("its " + IMPORT_WORDS.get(k) + " is too long. Keep it under " + max + " letters");
             }
         });
         return row;
+    }
+
+    /** The VAT percent a cell gives: "16", "16%", 0, or words meaning none ("exempt", "zero rated", "E", "Z"). Null for a dash. */
+    private static BigDecimal readVat(Object cell) {
+        String text = cell.toString().trim();
+        String said = text.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ");
+        if (said.matches("exempt|zero[ -]rated|none|no vat|e|z")) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal n;
+        try {
+            n = SheetNumber.read(said.replaceFirst("\\s*%$", ""), null);
+        } catch (IllegalArgumentException e) {
+            throw ApiException.bad("we can't read its VAT percent, \"" + (text.length() > 40 ? text.substring(0, 40) : text) + "\"");
+        }
+        if (n != null && (n.signum() < 0 || n.compareTo(new BigDecimal("100")) > 0)) {
+            throw ApiException.bad("its VAT percent, \"" + (text.length() > 40 ? text.substring(0, 40) : text) + "\", must be between 0 and 100");
+        }
+        return n;
     }
 
     /** What this business mostly adds, as on the add form: a restaurant its menu, a salon its services, others products (a cosmetics shop too). */
@@ -551,9 +573,11 @@ public class CatalogController {
         db.exec("""
                 UPDATE items SET category_id = coalesce(:cat, category_id), barcode = coalesce(:barcode, barcode),
                        sku = coalesce(:sku, sku), unit = coalesce(:unit, unit), price = coalesce(:price, price),
-                       cost = coalesce(:cost, cost), reorder_level = coalesce(:reorder, reorder_level) WHERE id = :id""",
+                       cost = coalesce(:cost, cost), reorder_level = coalesce(:reorder, reorder_level),
+                       tax_rate = coalesce(:tax, tax_rate) WHERE id = :id""",
                 "id", id, "cat", catId, "barcode", b.str("barcode", null), "sku", b.str("sku", null), "unit", b.str("unit", null),
-                "price", b.num("price", null), "cost", b.num("cost", null), "reorder", b.num("reorderLevel", null));
+                "price", b.num("price", null), "cost", b.num("cost", null), "reorder", b.num("reorderLevel", null),
+                "tax", b.num("taxRate", null));
         // Pack columns: "Pack" (carton), "Pieces in a pack", "Pack buying price", "Pack selling price".
         BigDecimal packSize = b.num("packSize", null);
         if (packSize != null && packSize.compareTo(BigDecimal.ONE) > 0) {

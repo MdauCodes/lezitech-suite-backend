@@ -123,4 +123,53 @@ class ImportRowsTest extends IntegrationTest {
         assertThat(named(shop, "Zz Rice").at("/kind").asText()).isEqualTo("PRODUCT");
         assertThat(named(shop, "Zz Rice").at("/trackStock").asBoolean()).isTrue();
     }
+
+    @Test
+    void vatPercentIsReadFromTheSheet() {
+        String owner = token(signup("retail"));
+        Res r = rows(owner,
+                Map.of("name", "Zz V16", "price", 10, "taxRate", "16%"),
+                Map.of("name", "Zz V8", "price", 10, "taxRate", 8),
+                Map.of("name", "Zz VEx", "price", 10, "taxRate", "Zero rated"),
+                Map.of("name", "Zz VE", "price", 10, "taxRate", "E"),
+                Map.of("name", "Zz VZero", "price", 10, "taxRate", 0),
+                Map.of("name", "Zz VDefault", "price", 10),
+                Map.of("name", "Zz VBad", "price", 10, "taxRate", "sixteen"),
+                Map.of("name", "Zz VBig", "price", 10, "taxRate", 150));
+        assertThat(r.at("/created").asInt()).isEqualTo(6);
+        assertThat(r.at("/skipped").asInt()).isEqualTo(2);
+        assertThat(r.at("/rowProblems/0").asText()).isEqualTo("Zz VBad: we can't read its VAT percent, \"sixteen\"");
+        assertThat(r.at("/rowProblems/1").asText()).isEqualTo("Zz VBig: its VAT percent, \"150\", must be between 0 and 100");
+        assertThat(named(owner, "Zz V8").at("/taxRate").asDouble()).isEqualTo(8);
+        assertThat(named(owner, "Zz VEx").at("/taxRate").asDouble()).isZero();
+        assertThat(named(owner, "Zz VE").at("/taxRate").asDouble()).isZero();
+        assertThat(named(owner, "Zz VZero").at("/taxRate").asDouble()).isZero();
+        assertThat(named(owner, "Zz VDefault").at("/taxRate").asDouble()).isEqualTo(16);
+        rows(owner, Map.of("name", "Zz V8", "price", 12), Map.of("name", "Zz VDefault", "taxRate", "exempt"));
+        assertThat(named(owner, "Zz V8").at("/taxRate").asDouble()).isEqualTo(8);
+        assertThat(named(owner, "Zz VDefault").at("/taxRate").asDouble()).isZero();
+    }
+
+    @Test
+    void customerCreditLimitsAsTextAreReadAndOnlyTheBadRowIsLeftOut() {
+        String owner = token(signup("retail"));
+        Res r = post("/customers/import", owner, Map.of("rows", List.of(
+                Map.of("name", "Zz Wanjiru", "creditLimit", "KES 5,000"),
+                Map.of("name", "Zz Otieno", "creditLimit", "lots"),
+                Map.of("name", "Zz Achieng", "creditLimit", "-5"),
+                Map.of("name", "Zz Kamau"))));
+        assertThat(r.status()).as(r.body().toString()).isEqualTo(200);
+        assertThat(r.at("/created").asInt()).isEqualTo(2);
+        assertThat(r.at("/skipped").asInt()).isEqualTo(2);
+        assertThat(r.at("/rowProblems/0").asText()).isEqualTo("Zz Otieno: we can't read its credit limit, \"lots\"");
+        assertThat(r.at("/rowProblems/1").asText()).isEqualTo("Zz Achieng: its credit limit is below zero");
+        JsonNode wanjiru = null;
+        for (JsonNode c : get("/customers", owner).body()) {
+            if ("Zz Wanjiru".equals(c.at("/name").asText())) {
+                wanjiru = c;
+            }
+        }
+        assertThat(wanjiru).isNotNull();
+        assertThat(wanjiru.at("/creditLimit").asDouble()).isEqualTo(5000);
+    }
 }
