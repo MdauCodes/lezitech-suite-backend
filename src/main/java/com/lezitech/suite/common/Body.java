@@ -65,6 +65,12 @@ public final class Body {
         return new Body(copy);
     }
 
+    public Body with(String k, Object v) {
+        Map<String, Object> copy = new java.util.HashMap<>(m);
+        copy.put(k, v);
+        return new Body(copy);
+    }
+
     public Object raw(String k) {
         return m.get(k);
     }

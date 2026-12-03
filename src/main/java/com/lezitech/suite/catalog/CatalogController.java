@@ -1,5 +1,6 @@
 package com.lezitech.suite.catalog;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.lezitech.suite.common.ApiException;
 import com.lezitech.suite.common.Body;
 import com.lezitech.suite.common.Db;
@@ -441,6 +442,8 @@ public class CatalogController {
     /** The row with its numbers read ("KES 210/=" is 210), checked before anything is saved. */
     private static Map<String, Object> readRow(Body b, Map<String, Object> raw) {
         Map<String, Object> row = new HashMap<>(raw);
+        Map<String, String> typed = new java.util.LinkedHashMap<>();
+        row.put("typed", typed);
         IMPORT_NUMBERS.forEach((k, what) -> {
             if (!b.has(k)) {
                 return;
@@ -459,6 +462,9 @@ public class CatalogController {
                 throw ApiException.bad("its " + what + " is too big");
             }
             row.put(k, n);
+            if (n != null && !k.startsWith("pack")) {
+                typed.put(k, b.raw(k).toString().trim());
+            }
         });
         IMPORT_LENGTHS.forEach((k, max) -> {
             if (b.str(k, "").length() > max) {
@@ -468,12 +474,13 @@ public class CatalogController {
         return row;
     }
 
-    /** What this business mostly adds, as on the add form: a restaurant its menu, a salon its services, others products. */
+    /** What this business mostly adds, as on the add form: a restaurant its menu, a salon its services, others products (a cosmetics shop too). */
     private String usualKind() {
         Map<String, Object> t = db.one("Business", "SELECT sector, sub_sector FROM tenants WHERE id = :t");
-        return switch (sectors.get((String) t.get("sector"), (String) t.get("subSector")).path("posMode").asText("")) {
+        JsonNode pack = sectors.get((String) t.get("sector"), (String) t.get("subSector"));
+        return switch (pack.path("posMode").asText("")) {
             case "RESTAURANT" -> "MENU";
-            case "SALON" -> "SERVICE";
+            case "SALON" -> "cosmetics".equals(pack.path("subSectorKey").asText()) ? "PRODUCT" : "SERVICE";
             default -> "PRODUCT";
         };
     }
@@ -487,6 +494,26 @@ public class CatalogController {
         boolean counted = b.num("stock", BigDecimal.ZERO).signum() != 0 || b.num("reorderLevel", BigDecimal.ZERO).signum() > 0
                 || b.num("packSize", BigDecimal.ZERO).compareTo(BigDecimal.ONE) > 0 || b.has("barcode");
         return counted ? "PRODUCT" : usual;
+    }
+
+    /** "50 kg" is not 50 bags: a number in another unit than the one the item is sold by is refused. A new item with no unit takes the one its numbers name. */
+    @SuppressWarnings("unchecked")
+    private Body inItsUnit(Body b, UUID variant, UUID existing) {
+        Map<String, String> typed = (Map<String, String>) b.raw("typed");
+        String unit = b.str("unit", null);
+        if (unit == null || unit.isBlank()) {
+            unit = variant != null ? null : existing != null ? db.value("SELECT unit FROM items WHERE id = :id", String.class, "id", existing)
+                    : typed.values().stream().map(SheetNumber::measureIn).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+            if (existing == null && unit != null) {
+                b = b.with("unit", unit);
+            }
+        }
+        for (Map.Entry<String, String> e : typed.entrySet()) {
+            if (!SheetNumber.fits(e.getValue(), unit)) {
+                throw ApiException.bad("its " + IMPORT_NUMBERS.get(e.getKey()) + " says \"" + e.getValue() + "\", but it is sold by the " + unit.trim().toLowerCase());
+            }
+        }
+        return b;
     }
 
     private void importRow(Body b, ImportRun run) {
@@ -504,11 +531,12 @@ public class CatalogController {
         UUID variant = b.has("group") && (b.has("size") || b.has("colour")) ? variantRow(b, catId, kind) : null;
         UUID existing = variant != null ? variant : db.value("SELECT id FROM items WHERE lower(name) = lower(:name) OR (barcode IS NOT NULL AND barcode = :barcode) LIMIT 1",
                 UUID.class, "name", b.str("name"), "barcode", b.str("barcode", null));
+        b = inItsUnit(b, variant, existing);
         UUID id;
         if (existing == null) {
             limits.checkItems(run.itemCount + run.created, 1);
             id = db.insert("INSERT INTO items (tenant_id, name, kind, track_stock) VALUES (:t, :name, :kind, :track) RETURNING id",
-                    "name", b.str("name"), "kind", kind, "track", "PRODUCT".equals(kind));
+                    "name", b.str("name"), "kind", kind, "track", !List.of("MENU", "SERVICE").contains(kind));
         } else {
             id = existing;
         }
@@ -536,6 +564,10 @@ public class CatalogController {
         }
         if (b.has("stock") && run.loc != null) {
             BigDecimal qty = b.num("stock");
+            if (qty.signum() != 0) {
+                // A dish that was on the menu uncounted, now given a number: count it from here, or the number would never go down.
+                db.exec("UPDATE items SET track_stock = true WHERE id = :id AND kind = 'MENU' AND variant_axes IS NULL", "id", id);
+            }
             BigDecimal current = db.value("SELECT qty FROM stock_levels WHERE item_id = :id AND location_id = :loc",
                     BigDecimal.class, "id", id, "loc", run.loc);
             BigDecimal delta = qty.subtract(current == null ? BigDecimal.ZERO : current);
@@ -619,7 +651,7 @@ public class CatalogController {
         if (vid == null) {
             vid = db.insert("""
                     INSERT INTO items (tenant_id, name, kind, category_id, unit, tax_rate, track_stock, variant_of, variant_values)
-                    SELECT tenant_id, :name, kind, coalesce(:cat, category_id), unit, tax_rate, kind = 'PRODUCT', id, cast(:v as jsonb) FROM items WHERE id = :f RETURNING id""",
+                    SELECT tenant_id, :name, kind, coalesce(:cat, category_id), unit, tax_rate, kind NOT IN ('MENU', 'SERVICE'), id, cast(:v as jsonb) FROM items WHERE id = :f RETURNING id""",
                     "f", fam, "name", name, "cat", catId, "v", db.toJson(values));
         }
         db.exec("UPDATE items SET active = true WHERE id = :id", "id", vid);
