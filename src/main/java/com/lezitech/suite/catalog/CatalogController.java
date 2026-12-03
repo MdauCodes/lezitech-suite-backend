@@ -3,8 +3,12 @@ package com.lezitech.suite.catalog;
 import com.lezitech.suite.common.ApiException;
 import com.lezitech.suite.common.Body;
 import com.lezitech.suite.common.Db;
+import com.lezitech.suite.common.SheetNumber;
 import com.lezitech.suite.tenant.TenantContext;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -48,6 +52,8 @@ public class CatalogController {
     private com.lezitech.suite.activity.ActivityLog activity;
     @org.springframework.beans.factory.annotation.Autowired
     private com.lezitech.suite.files.FileService files;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.sector.SectorCatalog sectors;
     public CatalogController(Db db) {
         this.db = db;
     }
@@ -323,7 +329,7 @@ public class CatalogController {
 
     /**
      * Spreadsheet import: the browser parses the sheet and posts rows. Categories are created
-     * by name, opening stock lands in the default location. Trials convert when people see their own data.
+     * by name, opening stock lands in the default location. A row that can't be read is named in the answer and left out. Trials convert when people see their own data.
      */
     @PostMapping("/items/import")
     public Map<String, Object> importItems(@RequestBody Map<String, Object> raw) {
@@ -333,102 +339,235 @@ public class CatalogController {
             throw ApiException.bad("Import up to 5,000 rows at a time");
         }
         UUID loc = db.value("SELECT id FROM locations WHERE is_default LIMIT 1", UUID.class);
-        long itemCount = limits.items();
         Map<String, UUID> cats = new HashMap<>();
         db.list("SELECT id, name FROM categories").forEach(r ->
                 cats.put(r.get("name").toString().toLowerCase(), UUID.fromString(r.get("id").toString())));
-        int created = 0;
-        int updated = 0;
-        int photos = 0;
-        List<String> photoProblems = new java.util.ArrayList<>();
-        List<String> codeNotes = new java.util.ArrayList<>();
+        ImportRun run = new ImportRun(cats, loc, limits.items(), usualKind());
+        TransactionStatus tx = TransactionAspectSupport.currentTransactionStatus();
+        boolean barcodes = false;
+        List<String> rowProblems = new java.util.ArrayList<>();
+        // One size that is counted makes its whole product a counted one, whichever row comes first.
+        for (Map<String, Object> r : rows) {
+            Body b = new Body(r);
+            try {
+                if (b.has("group") && "PRODUCT".equals(kindOf(new Body(readRow(b, r)), run.usualKind))) {
+                    run.countedGroups.add(b.str("group", "").toLowerCase());
+                }
+            } catch (ApiException e) {
+                // said when the row's own turn comes
+            }
+        }
         for (Map<String, Object> r : rows) {
             Body b = new Body(r);
             if (!b.has("name") && !b.has("group")) {
                 continue;
             }
-            UUID catId = null;
-            if (b.has("category")) {
-                String key = b.str("category").toLowerCase();
-                catId = cats.get(key);
-                if (catId == null) {
-                    catId = db.insert("INSERT INTO categories (tenant_id, name) VALUES (:t, :name) RETURNING id", "name", b.str("category"));
-                    cats.put(key, catId);
+            // Each row stands alone: one that can't go in is named and left out, and the others still go in.
+            Object before = tx.createSavepoint();
+            Map<String, UUID> catsBefore = new HashMap<>(run.cats);
+            int notesBefore = run.codeNotes.size();
+            String problem = null;
+            try {
+                importRow(new Body(readRow(b, r)), run);
+                barcodes |= b.has("barcode");
+            } catch (ApiException e) {
+                if (e.status() != org.springframework.http.HttpStatus.BAD_REQUEST) {
+                    throw e; // a plan limit stops the import and says so
                 }
+                problem = e.getMessage();
+            } catch (DataIntegrityViolationException e) {
+                problem = String.valueOf(e.getMessage()).contains("ux_items_barcode")
+                        ? "its barcode is already on another product" : "something in this row is too long, or is already used on another product";
             }
-            // A size or colour of another product: "Group" names the product, "Size" and/or "Colour" say which one.
-            UUID variant = b.has("group") && (b.has("size") || b.has("colour")) ? variantRow(b, catId) : null;
-            UUID existing = variant != null ? variant : db.value("SELECT id FROM items WHERE lower(name) = lower(:name) OR (barcode IS NOT NULL AND barcode = :barcode) LIMIT 1",
-                    UUID.class, "name", b.str("name"), "barcode", b.str("barcode", null));
-            UUID id;
-            if (existing == null) {
-                limits.checkItems(itemCount++, 1);
-                id = db.insert("INSERT INTO items (tenant_id, name, kind) VALUES (:t, :name, :kind) RETURNING id",
-                        "name", b.str("name"), "kind", b.str("kind", "PRODUCT").toUpperCase());
-                created++;
-            } else {
-                id = existing;
-                updated++;
+            if (problem != null) {
+                tx.rollbackToSavepoint(before);
+                run.cats = catsBefore;
+                run.codeNotes.subList(notesBefore, run.codeNotes.size()).clear();
+                rowProblems.add(rowName(b) + ": " + problem);
             }
-            String rowSku = b.str("sku", null);
-            if (rowSku != null && !rowSku.isBlank() && db.value("SELECT name FROM items WHERE lower(sku) = lower(:s) AND id <> :id LIMIT 1",
-                    String.class, "s", rowSku.trim(), "id", id) != null) {
-                codeNotes.add(b.str("name", b.str("group", "")) + ": code " + rowSku.trim() + " is already on another product, so it kept its own code");
-                r = new java.util.HashMap<>(r);
-                r.remove("sku");
-                b = new Body(r);
-            }
-            db.exec("""
-                    UPDATE items SET category_id = coalesce(:cat, category_id), barcode = coalesce(:barcode, barcode),
-                           sku = coalesce(:sku, sku), unit = coalesce(:unit, unit), price = coalesce(:price, price),
-                           cost = coalesce(:cost, cost), reorder_level = coalesce(:reorder, reorder_level) WHERE id = :id""",
-                    "id", id, "cat", catId, "barcode", b.str("barcode", null), "sku", b.str("sku", null), "unit", b.str("unit", null),
-                    "price", b.num("price", null), "cost", b.num("cost", null), "reorder", b.num("reorderLevel", null));
-            // Pack columns: "Pack" (carton), "Pieces in a pack", "Pack buying price", "Pack selling price".
-            BigDecimal packSize = b.num("packSize", null);
-            if (packSize != null && packSize.compareTo(BigDecimal.ONE) > 0) {
-                BigDecimal buy = b.num("packBuyPrice", null);
-                db.exec("""
-                        UPDATE items SET buy_unit = :u, buy_size = :s, buy_price = coalesce(:bp, buy_price), pack_price = coalesce(:pp, pack_price),
-                               cost = CASE WHEN cast(:bp as numeric) IS NOT NULL THEN round(cast(:bp as numeric) / :s, 2) ELSE cost END
-                        WHERE id = :id AND kind = 'PRODUCT'""", "id", id, "u", b.str("pack", "pack").trim().toLowerCase(), "s", packSize,
-                        "bp", buy, "pp", b.num("packPrice", null));
-            }
-            if (b.has("stock") && loc != null) {
-                BigDecimal qty = b.num("stock");
-                BigDecimal current = db.value("SELECT qty FROM stock_levels WHERE item_id = :id AND location_id = :loc",
-                        BigDecimal.class, "id", id, "loc", loc);
-                BigDecimal delta = qty.subtract(current == null ? BigDecimal.ZERO : current);
-                if (delta.signum() != 0) {
-                    db.exec("""
-                            INSERT INTO stock_levels (tenant_id, item_id, location_id, qty) VALUES (:t, :id, :loc, :qty)
-                            ON CONFLICT (item_id, location_id) DO UPDATE SET qty = excluded.qty""", "id", id, "loc", loc, "qty", qty);
-                    db.exec("""
-                            INSERT INTO stock_moves (tenant_id, item_id, location_id, qty, reason, ref, user_id)
-                            VALUES (:t, :id, :loc, :delta, 'OPENING', 'Spreadsheet import', :u)""", "id", id, "loc", loc, "delta", delta);
-                }
-            }
-            // "Photo link": the item's photo fetched from that web address (a bad link doesn't stop the import).
-            if (b.has("photo") && !b.str("photo").isBlank()) {
-                try {
-                    byte[] img = com.lezitech.suite.files.PhotoLinks.fetch(b.str("photo"), 2 * 1024 * 1024);
-                    UUID file = files.save(com.lezitech.suite.files.FileService.Purpose.ITEM_PHOTO, img);
-                    Object old = db.value("SELECT photo_file_id FROM items WHERE id = :id", Object.class, "id", id);
-                    db.exec("UPDATE items SET photo_file_id = :f WHERE id = :id", "f", file, "id", id);
-                    if (old != null) {
-                        files.remove(UUID.fromString(old.toString()));
-                    }
-                    photos++;
-                } catch (ApiException e) {
-                    photoProblems.add(b.str("name", b.str("group", "")) + ": " + e.getMessage());
-                }
-            }
+            tx.releaseSavepoint(before);
         }
-        if (rows.stream().anyMatch(r -> r.get("barcode") != null && !String.valueOf(r.get("barcode")).isBlank())) {
+        if (barcodes) {
             usesBarcodes();
         }
-        return Map.of("created", created, "updated", updated, "photos", photos, "photoProblems", photoProblems.stream().limit(10).toList(),
-                "codeNotes", codeNotes.stream().limit(10).toList());
+        return Map.of("created", run.created, "updated", run.updated, "photos", run.photos, "photoProblems", run.photoProblems.stream().limit(10).toList(),
+                "codeNotes", run.codeNotes.stream().limit(10).toList(), "skipped", rowProblems.size(), "rowProblems", rowProblems.stream().limit(200).toList());
+    }
+
+    /** What one import has done so far. */
+    private static final class ImportRun {
+        private Map<String, UUID> cats;
+        private final UUID loc;
+        private final long itemCount;
+        private final String usualKind;
+        private final java.util.Set<String> countedGroups = new java.util.HashSet<>();
+        private int created;
+        private int updated;
+        private int photos;
+        private final List<String> photoProblems = new java.util.ArrayList<>();
+        private final List<String> codeNotes = new java.util.ArrayList<>();
+
+        private ImportRun(Map<String, UUID> cats, UUID loc, long itemCount, String usualKind) {
+            this.cats = cats;
+            this.loc = loc;
+            this.itemCount = itemCount;
+            this.usualKind = usualKind;
+        }
+    }
+
+    private static String rowName(Body b) {
+        String n = b.has("name") ? b.str("name", "") : java.util.stream.Stream.of("group", "size", "colour").map(k -> b.str(k, "")).filter(x -> !x.isEmpty())
+                .collect(java.util.stream.Collectors.joining(" "));
+        return n.isBlank() ? "A row with no name" : n.length() > 80 ? n.substring(0, 80) : n;
+    }
+
+    /** The columns that hold numbers, and what to call them when one can't be read. */
+    private static final Map<String, String> IMPORT_NUMBERS = new java.util.LinkedHashMap<>();
+    /** The columns that hold words, and the longest each can be. */
+    private static final Map<String, Integer> IMPORT_LENGTHS = Map.of("name", 200, "group", 150, "barcode", 60, "sku", 60, "unit", 20, "pack", 20);
+    private static final Map<String, String> IMPORT_WORDS = Map.of("name", "name", "group", "main product", "barcode", "barcode", "sku", "product code",
+            "unit", "\"sold by\"", "pack", "pack name");
+
+    static {
+        IMPORT_NUMBERS.put("price", "selling price");
+        IMPORT_NUMBERS.put("cost", "buying price");
+        IMPORT_NUMBERS.put("stock", "number you have");
+        IMPORT_NUMBERS.put("reorderLevel", "\"warn when this low\" number");
+        IMPORT_NUMBERS.put("packSize", "number of pieces in a pack");
+        IMPORT_NUMBERS.put("packBuyPrice", "pack buying price");
+        IMPORT_NUMBERS.put("packPrice", "pack selling price");
+    }
+
+    /** The row with its numbers read ("KES 210/=" is 210), checked before anything is saved. */
+    private static Map<String, Object> readRow(Body b, Map<String, Object> raw) {
+        Map<String, Object> row = new HashMap<>(raw);
+        IMPORT_NUMBERS.forEach((k, what) -> {
+            if (!b.has(k)) {
+                return;
+            }
+            BigDecimal n;
+            try {
+                n = SheetNumber.read(b.raw(k), b.str("unit", null));
+            } catch (IllegalArgumentException e) {
+                String cell = b.raw(k).toString().trim();
+                throw ApiException.bad("we can't read its " + what + ", \"" + (cell.length() > 40 ? cell.substring(0, 40) : cell) + "\"");
+            }
+            if (n != null && n.signum() < 0 && !k.equals("stock")) {
+                throw ApiException.bad("its " + what + " is below zero");
+            }
+            if (n != null && n.abs().compareTo(new BigDecimal("10000000000")) >= 0) {
+                throw ApiException.bad("its " + what + " is too big");
+            }
+            row.put(k, n);
+        });
+        IMPORT_LENGTHS.forEach((k, max) -> {
+            if (b.str(k, "").length() > max) {
+                throw ApiException.bad("its " + IMPORT_WORDS.get(k) + " is too long. Keep it under " + max + " letters");
+            }
+        });
+        return row;
+    }
+
+    /** What this business mostly adds, as on the add form: a restaurant its menu, a salon its services, others products. */
+    private String usualKind() {
+        Map<String, Object> t = db.one("Business", "SELECT sector, sub_sector FROM tenants WHERE id = :t");
+        return switch (sectors.get((String) t.get("sector"), (String) t.get("subSector")).path("posMode").asText("")) {
+            case "RESTAURANT" -> "MENU";
+            case "SALON" -> "SERVICE";
+            default -> "PRODUCT";
+        };
+    }
+
+    /** A row that says how many there are, or has a barcode or a pack, is something bought and resold: a soda on a menu, shampoo in a salon. */
+    private static String kindOf(Body b, String usual) {
+        String said = b.str("kind", "").toUpperCase(java.util.Locale.ROOT);
+        if (List.of("PRODUCT", "SERVICE", "MENU", "INGREDIENT").contains(said)) {
+            return said;
+        }
+        boolean counted = b.num("stock", BigDecimal.ZERO).signum() != 0 || b.num("reorderLevel", BigDecimal.ZERO).signum() > 0
+                || b.num("packSize", BigDecimal.ZERO).compareTo(BigDecimal.ONE) > 0 || b.has("barcode");
+        return counted ? "PRODUCT" : usual;
+    }
+
+    private void importRow(Body b, ImportRun run) {
+        String kind = run.countedGroups.contains(b.str("group", "").toLowerCase()) ? "PRODUCT" : kindOf(b, run.usualKind);
+        UUID catId = null;
+        if (b.has("category")) {
+            String key = b.str("category").toLowerCase();
+            catId = run.cats.get(key);
+            if (catId == null) {
+                catId = db.insert("INSERT INTO categories (tenant_id, name) VALUES (:t, :name) RETURNING id", "name", b.str("category"));
+                run.cats.put(key, catId);
+            }
+        }
+        // A size or colour of another product: "Group" names the product, "Size" and/or "Colour" say which one.
+        UUID variant = b.has("group") && (b.has("size") || b.has("colour")) ? variantRow(b, catId, kind) : null;
+        UUID existing = variant != null ? variant : db.value("SELECT id FROM items WHERE lower(name) = lower(:name) OR (barcode IS NOT NULL AND barcode = :barcode) LIMIT 1",
+                UUID.class, "name", b.str("name"), "barcode", b.str("barcode", null));
+        UUID id;
+        if (existing == null) {
+            limits.checkItems(run.itemCount + run.created, 1);
+            id = db.insert("INSERT INTO items (tenant_id, name, kind, track_stock) VALUES (:t, :name, :kind, :track) RETURNING id",
+                    "name", b.str("name"), "kind", kind, "track", "PRODUCT".equals(kind));
+        } else {
+            id = existing;
+        }
+        String rowSku = b.str("sku", null);
+        if (rowSku != null && !rowSku.isBlank() && db.value("SELECT name FROM items WHERE lower(sku) = lower(:s) AND id <> :id LIMIT 1",
+                String.class, "s", rowSku.trim(), "id", id) != null) {
+            run.codeNotes.add(b.str("name", b.str("group", "")) + ": code " + rowSku.trim() + " is already on another product, so it kept its own code");
+            b = b.without("sku");
+        }
+        db.exec("""
+                UPDATE items SET category_id = coalesce(:cat, category_id), barcode = coalesce(:barcode, barcode),
+                       sku = coalesce(:sku, sku), unit = coalesce(:unit, unit), price = coalesce(:price, price),
+                       cost = coalesce(:cost, cost), reorder_level = coalesce(:reorder, reorder_level) WHERE id = :id""",
+                "id", id, "cat", catId, "barcode", b.str("barcode", null), "sku", b.str("sku", null), "unit", b.str("unit", null),
+                "price", b.num("price", null), "cost", b.num("cost", null), "reorder", b.num("reorderLevel", null));
+        // Pack columns: "Pack" (carton), "Pieces in a pack", "Pack buying price", "Pack selling price".
+        BigDecimal packSize = b.num("packSize", null);
+        if (packSize != null && packSize.compareTo(BigDecimal.ONE) > 0) {
+            BigDecimal buy = b.num("packBuyPrice", null);
+            db.exec("""
+                    UPDATE items SET buy_unit = :u, buy_size = :s, buy_price = coalesce(:bp, buy_price), pack_price = coalesce(:pp, pack_price),
+                           cost = CASE WHEN cast(:bp as numeric) IS NOT NULL THEN round(cast(:bp as numeric) / :s, 2) ELSE cost END
+                    WHERE id = :id AND kind = 'PRODUCT'""", "id", id, "u", b.str("pack", "pack").trim().toLowerCase(), "s", packSize,
+                    "bp", buy, "pp", b.num("packPrice", null));
+        }
+        if (b.has("stock") && run.loc != null) {
+            BigDecimal qty = b.num("stock");
+            BigDecimal current = db.value("SELECT qty FROM stock_levels WHERE item_id = :id AND location_id = :loc",
+                    BigDecimal.class, "id", id, "loc", run.loc);
+            BigDecimal delta = qty.subtract(current == null ? BigDecimal.ZERO : current);
+            if (delta.signum() != 0) {
+                db.exec("""
+                        INSERT INTO stock_levels (tenant_id, item_id, location_id, qty) VALUES (:t, :id, :loc, :qty)
+                        ON CONFLICT (item_id, location_id) DO UPDATE SET qty = excluded.qty""", "id", id, "loc", run.loc, "qty", qty);
+                db.exec("""
+                        INSERT INTO stock_moves (tenant_id, item_id, location_id, qty, reason, ref, user_id)
+                        VALUES (:t, :id, :loc, :delta, 'OPENING', 'Spreadsheet import', :u)""", "id", id, "loc", run.loc, "delta", delta);
+            }
+        }
+        // "Photo link": the item's photo fetched from that web address (a bad link doesn't stop the import).
+        if (b.has("photo") && !b.str("photo").isBlank()) {
+            try {
+                byte[] img = com.lezitech.suite.files.PhotoLinks.fetch(b.str("photo"), 2 * 1024 * 1024);
+                UUID file = files.save(com.lezitech.suite.files.FileService.Purpose.ITEM_PHOTO, img);
+                Object old = db.value("SELECT photo_file_id FROM items WHERE id = :id", Object.class, "id", id);
+                db.exec("UPDATE items SET photo_file_id = :f WHERE id = :id", "f", file, "id", id);
+                if (old != null) {
+                    files.remove(UUID.fromString(old.toString()));
+                }
+                run.photos++;
+            } catch (ApiException e) {
+                run.photoProblems.add(b.str("name", b.str("group", "")) + ": " + e.getMessage());
+            }
+        }
+        if (existing == null) {
+            run.created++;
+        } else {
+            run.updated++;
+        }
     }
 
     /**
@@ -436,13 +575,13 @@ public class CatalogController {
      * made, its Size and Colour choices grow to include this row's, and the variant is found or made.
      */
     @SuppressWarnings("unchecked")
-    private UUID variantRow(Body b, UUID catId) {
+    private UUID variantRow(Body b, UUID catId, String kind) {
         String group = b.str("group").trim();
         UUID fam = db.value("SELECT id FROM items WHERE lower(name) = lower(:g) AND variant_of IS NULL ORDER BY active DESC LIMIT 1",
                 UUID.class, "g", group);
         if (fam == null) {
-            fam = db.insert("INSERT INTO items (tenant_id, name, kind, category_id, track_stock, variant_axes) VALUES (:t, :g, 'PRODUCT', :cat, false, '[]'::jsonb) RETURNING id",
-                    "g", group, "cat", catId);
+            fam = db.insert("INSERT INTO items (tenant_id, name, kind, category_id, track_stock, variant_axes) VALUES (:t, :g, :kind, :cat, false, '[]'::jsonb) RETURNING id",
+                    "g", group, "kind", kind, "cat", catId);
         }
         Map<String, Object> f = db.one("Product", "SELECT name, variant_axes FROM items WHERE id = :id", "id", fam);
         List<Map<String, Object>> axes = new java.util.ArrayList<>();
@@ -480,7 +619,7 @@ public class CatalogController {
         if (vid == null) {
             vid = db.insert("""
                     INSERT INTO items (tenant_id, name, kind, category_id, unit, tax_rate, track_stock, variant_of, variant_values)
-                    SELECT tenant_id, :name, kind, coalesce(:cat, category_id), unit, tax_rate, true, id, cast(:v as jsonb) FROM items WHERE id = :f RETURNING id""",
+                    SELECT tenant_id, :name, kind, coalesce(:cat, category_id), unit, tax_rate, kind = 'PRODUCT', id, cast(:v as jsonb) FROM items WHERE id = :f RETURNING id""",
                     "f", fam, "name", name, "cat", catId, "v", db.toJson(values));
         }
         db.exec("UPDATE items SET active = true WHERE id = :id", "id", vid);

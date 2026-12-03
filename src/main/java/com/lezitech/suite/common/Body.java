@@ -58,6 +58,13 @@ public final class Body {
         return has(k) ? LocalDate.parse(m.get(k).toString().substring(0, 10)) : null;
     }
 
+    /** The same body with one field left out. */
+    public Body without(String k) {
+        Map<String, Object> copy = new java.util.HashMap<>(m);
+        copy.remove(k);
+        return new Body(copy);
+    }
+
     public Object raw(String k) {
         return m.get(k);
     }
