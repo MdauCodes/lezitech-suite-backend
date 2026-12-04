@@ -66,6 +66,18 @@ class ImportRowsTest extends IntegrationTest {
     }
 
     @Test
+    void newSizesAreAddedNotChanged() {
+        String owner = token(signup("retail"));
+        Map<?, ?> one = Map.of("group", "Zz Oil", "size", "1L", "price", 350), two = Map.of("group", "Zz Oil", "size", "2L", "price", 680);
+        Res r = rows(owner, one, two, Map.of("name", "Zz Plain", "price", 20));
+        assertThat(r.at("/created").asInt()).isEqualTo(3);
+        assertThat(r.at("/updated").asInt()).isZero();
+        r = rows(owner, one, Map.of("group", "Zz Oil", "size", "5L", "price", 1600));
+        assertThat(r.at("/created").asInt()).isEqualTo(1);
+        assertThat(r.at("/updated").asInt()).isEqualTo(1);
+    }
+
+    @Test
     void aRowTheDatabaseRefusesIsUndoneAndTheRestGoIn() {
         String owner = token(signup("retail"));
         Res r = rows(owner,

@@ -391,7 +391,7 @@ public class CatalogController {
         if (barcodes) {
             usesBarcodes();
         }
-        return Map.of("created", run.created, "updated", run.updated, "photos", run.photos, "photoProblems", run.photoProblems.stream().limit(10).toList(),
+        return Map.of("created", run.created + run.sizesAdded, "updated", run.updated, "photos", run.photos, "photoProblems", run.photoProblems.stream().limit(10).toList(),
                 "codeNotes", run.codeNotes.stream().limit(10).toList(), "skipped", rowProblems.size(), "rowProblems", rowProblems.stream().limit(200).toList());
     }
 
@@ -404,6 +404,9 @@ public class CatalogController {
         private final java.util.Set<String> countedGroups = new java.util.HashSet<>();
         private int created;
         private int updated;
+        /** Sizes and colours made by this import: they are found first and filled in after, but to the person they are added. */
+        private final java.util.Set<UUID> newSizes = new java.util.HashSet<>();
+        private int sizesAdded;
         private int photos;
         private final List<String> photoProblems = new java.util.ArrayList<>();
         private final List<String> codeNotes = new java.util.ArrayList<>();
@@ -552,7 +555,7 @@ public class CatalogController {
             }
         }
         // A size or colour of another product: "Group" names the product, "Size" and/or "Colour" say which one.
-        UUID variant = b.has("group") && (b.has("size") || b.has("colour")) ? variantRow(b, catId, kind) : null;
+        UUID variant = b.has("group") && (b.has("size") || b.has("colour")) ? variantRow(b, catId, kind, run) : null;
         UUID existing = variant != null ? variant : db.value("""
                 SELECT id FROM items WHERE lower(trim(name)) = lower(trim(:name)) OR (barcode IS NOT NULL AND barcode = :barcode)
                 ORDER BY (lower(trim(name)) = lower(trim(:name))) DESC, active DESC, id LIMIT 1""",
@@ -625,6 +628,8 @@ public class CatalogController {
         }
         if (existing == null) {
             run.created++;
+        } else if (run.newSizes.remove(existing)) {
+            run.sizesAdded++;
         } else {
             run.updated++;
         }
@@ -635,7 +640,7 @@ public class CatalogController {
      * made, its Size and Colour choices grow to include this row's, and the variant is found or made.
      */
     @SuppressWarnings("unchecked")
-    private UUID variantRow(Body b, UUID catId, String kind) {
+    private UUID variantRow(Body b, UUID catId, String kind, ImportRun run) {
         String group = b.str("group").trim();
         UUID fam = db.value("SELECT id FROM items WHERE lower(trim(name)) = lower(trim(:g)) AND variant_of IS NULL ORDER BY active DESC, id LIMIT 1",
                 UUID.class, "g", group);
@@ -681,6 +686,7 @@ public class CatalogController {
                     INSERT INTO items (tenant_id, name, kind, category_id, unit, tax_rate, track_stock, variant_of, variant_values)
                     SELECT tenant_id, :name, kind, coalesce(:cat, category_id), unit, tax_rate, kind NOT IN ('MENU', 'SERVICE'), id, cast(:v as jsonb) FROM items WHERE id = :f RETURNING id""",
                     "f", fam, "name", name, "cat", catId, "v", db.toJson(values));
+            run.newSizes.add(vid);
         }
         db.exec("UPDATE items SET active = true WHERE id = :id", "id", vid);
         if (!b.has("sku")) {
