@@ -73,6 +73,60 @@ public class DarajaGateway {
         return new StkResult(res.path("CheckoutRequestID").asText(), res.path("MerchantRequestID").asText(), null);
     }
 
+    /**
+     * The answer of Safaricom's own check on a prompt (STK Push Query). {@code state} is PAID, CANCELLED (the customer said no),
+     * FAILED (any other final answer), PENDING (Safaricom is still working on it) or UNKNOWN (Safaricom could not be asked or
+     * gave no usable answer). Only PAID, CANCELLED and FAILED are final.
+     */
+    public record Query(String state, Integer code, String desc) {
+        public boolean isFinal() {
+            return "PAID".equals(state) || "CANCELLED".equals(state) || "FAILED".equals(state);
+        }
+    }
+
+    /** Asks Safaricom how a prompt ended. Never throws: a failure to ask is UNKNOWN, so the caller just tries again later. */
+    public Query query(PayAccount.Daraja a, String checkoutRequestId) {
+        try {
+            String timestamp = LocalDateTime.now(ZoneId.of("Africa/Nairobi")).format(TS);
+            String password = Base64.getEncoder().encodeToString((a.shortcode() + a.passkey() + timestamp).getBytes(StandardCharsets.UTF_8));
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("BusinessShortCode", a.shortcode());
+            body.put("Password", password);
+            body.put("Timestamp", timestamp);
+            body.put("CheckoutRequestID", checkoutRequestId);
+            Raw res = post(a, "/mpesa/stkpushquery/v1/query", body);
+            return readQuery(res.status(), res.body());
+        } catch (Exception e) {
+            log.warn("Daraja payment check for {} failed: {}", checkoutRequestId, e.toString());
+            return new Query("UNKNOWN", null, "Couldn't ask Safaricom: " + e.getMessage());
+        }
+    }
+
+    /** Reads Safaricom's answer to a payment check; separate so its rules can be tested without Safaricom. */
+    static Query readQuery(int httpStatus, JsonNode n) {
+        String errorCode = n.path("errorCode").asText("");
+        String errorMessage = n.path("errorMessage").asText("");
+        if (httpStatus >= 300 || !errorCode.isBlank()) {
+            // 500.001.1001 "The transaction is being processed": the customer has not answered yet.
+            if (errorCode.equals("500.001.1001") || errorMessage.toLowerCase(java.util.Locale.ROOT).contains("being processed")) {
+                return new Query("PENDING", null, errorMessage);
+            }
+            return new Query("UNKNOWN", null, errorMessage.isBlank() ? "Safaricom answered " + httpStatus : errorMessage);
+        }
+        String result = n.path("ResultCode").asText("").trim();
+        if (!"0".equals(n.path("ResponseCode").asText("").trim()) || !result.matches("-?\\d+")) {
+            return new Query("UNKNOWN", null, n.path("ResponseDescription").asText("No result in Safaricom's answer"));
+        }
+        int code = Integer.parseInt(result);
+        String desc = n.path("ResultDesc").asText("");
+        return switch (code) {
+            case 0 -> new Query("PAID", 0, desc);
+            case 1032 -> new Query("CANCELLED", 1032, desc.isBlank() ? "Cancelled by the customer" : desc);
+            case 4999 -> new Query("PENDING", 4999, desc); // "still under processing"
+            default -> new Query("FAILED", code, desc.isBlank() ? "Not paid (code " + code + ")" : desc);
+        };
+    }
+
     public void registerC2bUrls(PayAccount.Daraja a, String confirmationUrl, String validationUrl) {
         postJson(a, "/mpesa/c2b/v1/registerurl", Map.of("ShortCode", a.partyB(), "ResponseType", "Completed",
                 "ConfirmationURL", confirmationUrl, "ValidationURL", validationUrl));
@@ -90,19 +144,34 @@ public class DarajaGateway {
         }
     }
 
+    private record Raw(int status, JsonNode body, String text) {
+    }
+
+    private Raw post(PayAccount.Daraja a, String path, Map<String, Object> body) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(a.baseUrl() + path))
+                .timeout(Duration.ofSeconds(30))
+                .header("Authorization", "Bearer " + accessToken(a))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build();
+        HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
+        String text = res.body() == null ? "" : res.body();
+        JsonNode node;
+        try {
+            node = json.readTree(text.isBlank() ? "{}" : text);
+        } catch (Exception notJson) {
+            node = json.createObjectNode();
+        }
+        return new Raw(res.statusCode(), node, text);
+    }
+
     private JsonNode postJson(PayAccount.Daraja a, String path, Map<String, Object> body) {
         try {
-            HttpRequest req = HttpRequest.newBuilder(URI.create(a.baseUrl() + path))
-                    .timeout(Duration.ofSeconds(30))
-                    .header("Authorization", "Bearer " + accessToken(a))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build();
-            HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
-            JsonNode node = json.readTree(res.body().isBlank() ? "{}" : res.body());
-            if (res.statusCode() >= 300) {
-                log.warn("Daraja {} answered {}: {}", path, res.statusCode(), res.body());
+            Raw res = post(a, path, body);
+            JsonNode node = res.body();
+            if (res.status() >= 300) {
+                log.warn("Daraja {} answered {}: {}", path, res.status(), res.text());
                 throw new ApiException(HttpStatus.BAD_GATEWAY, "MPESA_ERROR",
-                        "M-Pesa is not answering properly right now (" + node.path("errorMessage").asText("error " + res.statusCode()) + "). Try again or take cash.");
+                        "M-Pesa is not answering properly right now (" + node.path("errorMessage").asText("error " + res.status()) + "). Try again or take cash.");
             }
             return node;
         } catch (ApiException e) {

@@ -77,9 +77,14 @@ public class PlanActivation {
                 Integer.class, tenant);
         int months = "ANNUAL".equals(r.get("billing_cycle")) ? 12 : 1;
         // A move down that was chosen earlier starts on the bill date: paid ahead, the business keeps its plan until then.
-        Map<String, Object> own = jdbc.queryForMap("SELECT status, plan, next_plan, plan_switch_at, paid_until FROM tenants WHERE id = ?", tenant);
+        Map<String, Object> own = jdbc.queryForMap("SELECT status, plan, next_plan, plan_switch_at, paid_until, trial_ends_at FROM tenants WHERE id = ?", tenant);
         java.sql.Timestamp oldEnd = (java.sql.Timestamp) own.get("paid_until");
-        java.time.Instant periodFrom = oldEnd != null && oldEnd.toInstant().isAfter(java.time.Instant.now()) ? oldEnd.toInstant() : java.time.Instant.now();
+        // Paying during the free days keeps the free days: the first paid period starts when they end, not today.
+        java.sql.Timestamp trialEnd = (java.sql.Timestamp) own.get("trial_ends_at");
+        java.sql.Timestamp startAtTrialEnd = "TRIAL".equals(own.get("status")) && oldEnd == null && trialEnd != null
+                && trialEnd.toInstant().isAfter(java.time.Instant.now()) ? trialEnd : null;
+        java.time.Instant periodFrom = startAtTrialEnd != null ? startAtTrialEnd.toInstant()
+                : oldEnd != null && oldEnd.toInstant().isAfter(java.time.Instant.now()) ? oldEnd.toInstant() : java.time.Instant.now();
         boolean ahead = "ACTIVE".equals(own.get("status")) && oldEnd != null && oldEnd.toInstant().isAfter(java.time.Instant.now());
         boolean waits = ahead && own.get("next_plan") != null && own.get("next_plan").equals(r.get("plan")) && own.get("plan") != null && !own.get("plan").equals(r.get("plan"));
         // A request made for another plan than the one the business is on or moving to is out of date (it moved since): the money
@@ -90,10 +95,10 @@ public class PlanActivation {
                 UPDATE tenants SET status = CASE WHEN status = 'SUSPENDED' THEN 'SUSPENDED' ELSE 'ACTIVE' END,
                        suspended_from = CASE WHEN status = 'SUSPENDED' THEN 'ACTIVE' ELSE suspended_from END,
                        plan = ?, next_plan = ?, plan_switch_at = ?,
-                       period_start = greatest(coalesce(paid_until, now()), now()),
-                       paid_until = greatest(coalesce(paid_until, now()), now()) + make_interval(months => ?)
+                       period_start = coalesce(CAST(? AS timestamptz), greatest(coalesce(paid_until, now()), now())),
+                       paid_until = coalesce(CAST(? AS timestamptz), greatest(coalesce(paid_until, now()), now())) + make_interval(months => ?)
                 WHERE id = ?""", stale ? cur : waits ? cur : r.get("plan"), stale ? nxt : waits ? nxt : null,
-                stale ? own.get("plan_switch_at") : waits ? oldEnd : null, months, tenant);
+                stale ? own.get("plan_switch_at") : waits ? oldEnd : null, startAtTrialEnd, startAtTrialEnd, months, tenant);
         if ("SUSPENDED".equals(own.get("status"))) {
             // A paused business may still pay and we keep the money: the period is extended but it stays paused. Only "Open again" switches it on.
             jdbc.update("INSERT INTO platform_audit (admin_name, action, tenant_id, detail) VALUES ('System', 'workspace.paid_while_paused', ?, jsonb_build_object('request', ?::text, 'by', ?::text))", tenant, requestId.toString(), by);

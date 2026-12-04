@@ -164,4 +164,64 @@ class MpesaTest extends IntegrationTest {
         assertThat(jdbc.queryForObject("SELECT status FROM subscription_requests WHERE id = ?::uuid", String.class, start.at("/subscriptionRequestId").asText())).isEqualTo("SUPERSEDED");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM tenant_notes WHERE tenant_id = ?::uuid AND note LIKE '%not already recorded by hand%'", Long.class, session.at("/tenant/id").asText())).isEqualTo(1);
     }
+
+    /** Pays for Growth by prompt (the simulator confirms it) and returns the tenant id. */
+    private String payPlan(JsonNode session, String cycle) throws Exception {
+        String owner = token(session);
+        Res start = post("/billing/mpesa", owner, Map.of("plan", "GROWTH", "cycle", cycle, "phone", "0722000111"));
+        assertThat(start.status()).isEqualTo(200);
+        assertThat(waitFor(start.at("/id").asText(), owner).get("status").asText()).isEqualTo("PAID");
+        return session.at("/tenant/id").asText();
+    }
+
+    @Test
+    void payingOnDayFiveOfTheFreeDaysKeepsTheFreeDays() throws Exception {
+        JsonNode session = signup("retail");
+        String id = session.at("/tenant/id").asText();
+        // Day 5 of 21: 16 free days left.
+        jdbc.update("UPDATE tenants SET trial_ends_at = date_trunc('second', now()) + interval '16 days' WHERE id = ?::uuid", id);
+        payPlan(session, "MONTHLY");
+        Map<String, Object> t = jdbc.queryForMap("""
+                SELECT status, plan, paid_until = trial_ends_at + interval '1 month' AS a_month_after_free_days,
+                       period_start = trial_ends_at AS starts_when_free_days_end FROM tenants WHERE id = ?::uuid""", id);
+        assertThat(t.get("status")).isEqualTo("ACTIVE");
+        assertThat(t.get("plan")).isEqualTo("GROWTH");
+        assertThat(t.get("a_month_after_free_days")).isEqualTo(true);
+        assertThat(t.get("starts_when_free_days_end")).isEqualTo(true);
+        assertThat(jdbc.queryForObject("""
+                SELECT r.period_from = t.trial_ends_at AND r.period_to = t.paid_until FROM subscription_requests r JOIN tenants t ON t.id = r.tenant_id
+                WHERE r.tenant_id = ?::uuid AND r.status = 'PAID'""", Boolean.class, id)).isTrue();
+    }
+
+    @Test
+    void payingForAYearInTheFreeDaysStartsTheYearWhenTheyEnd() throws Exception {
+        JsonNode session = signup("retail");
+        String id = session.at("/tenant/id").asText();
+        jdbc.update("UPDATE tenants SET trial_ends_at = date_trunc('second', now()) + interval '10 days' WHERE id = ?::uuid", id);
+        payPlan(session, "ANNUAL");
+        assertThat(jdbc.queryForObject("SELECT paid_until = trial_ends_at + interval '12 months' FROM tenants WHERE id = ?::uuid", Boolean.class, id)).isTrue();
+    }
+
+    @Test
+    void payingAfterTheFreeDaysEndedStartsToday() throws Exception {
+        JsonNode session = signup("retail");
+        String id = session.at("/tenant/id").asText();
+        jdbc.update("UPDATE tenants SET trial_ends_at = now() - interval '2 days' WHERE id = ?::uuid", id);
+        payPlan(session, "MONTHLY");
+        assertThat(jdbc.queryForObject("SELECT abs(extract(epoch FROM paid_until - (now() + interval '1 month'))) < 120 FROM tenants WHERE id = ?::uuid",
+                Boolean.class, id)).isTrue();
+    }
+
+    @Test
+    void aRenewalStillAddsAMonthToTheBillDate() throws Exception {
+        JsonNode session = signup("retail");
+        String id = session.at("/tenant/id").asText();
+        // Already paying, bill date in 5 days; the free days (long over) play no part.
+        jdbc.update("""
+                UPDATE tenants SET status = 'ACTIVE', plan = 'GROWTH', trial_ends_at = now() - interval '40 days',
+                       paid_until = date_trunc('second', now()) + interval '5 days' WHERE id = ?::uuid""", id);
+        java.sql.Timestamp before = jdbc.queryForObject("SELECT paid_until FROM tenants WHERE id = ?::uuid", java.sql.Timestamp.class, id);
+        payPlan(session, "MONTHLY");
+        assertThat(jdbc.queryForObject("SELECT paid_until = ?::timestamptz + interval '1 month' FROM tenants WHERE id = ?::uuid", Boolean.class, before, id)).isTrue();
+    }
 }

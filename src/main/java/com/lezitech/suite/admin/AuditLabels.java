@@ -29,6 +29,8 @@ public final class AuditLabels {
         c("billing.approve", "Approved a payment");
         c("billing.reject", "Turned down a payment");
         c("billing.payment_not_applied", "Payment received but not applied");
+        c("billing.payment_check_refused", "M-Pesa said paid, Safaricom's check said not");
+        c("billing.payment_unanswered", "M-Pesa prompt never answered");
         c("demo.reset", "Reset a demo");
         c("offer.create", "Started an offer");
         c("offer.stop", "Stopped an offer");

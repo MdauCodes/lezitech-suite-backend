@@ -578,7 +578,179 @@ public class MpesaService {
                 default -> { }
             }
         }
-        settle(r, cb.path("ResultCode").asInt(-1), cb.path("ResultDesc").asText(""), receipt, paidAmount);
+        int code = cb.path("ResultCode").asInt(-1);
+        if (code == 0 && "SUBSCRIPTION".equals(r.get("purpose")) && !cfg.simulated()) {
+            confirmPlanCallback(r, cb.path("ResultDesc").asText(""), receipt, paidAmount);
+            return;
+        }
+        settle(r, code, cb.path("ResultDesc").asText(""), receipt, paidAmount);
+    }
+
+    /**
+     * A message saying a plan was paid is only believed once Safaricom's own check (STK Push Query) agrees. Not paid: nothing
+     * is switched on and the team is told. No answer from the check: the request keeps waiting and the background check
+     * ({@link #recheckWaiting()}) settles it later.
+     */
+    private void confirmPlanCallback(Map<String, Object> r, String desc, String receipt, BigDecimal paidAmount) {
+        if (r.get("result_code") != null) {
+            return; // already settled; a repeated message changes nothing
+        }
+        DarajaGateway.Query q = queryDaraja(r);
+        if (q == null) {
+            log.warn("M-Pesa says plan request {} was paid but Safaricom can't be asked to confirm it (no Daraja account); left waiting", r.get("id"));
+            keepCallbackReceipt(r, receipt);
+            return;
+        }
+        switch (q.state()) {
+            case "PAID" -> settle(r, 0, desc, receipt, paidAmount);
+            case "CANCELLED", "FAILED" -> {
+                String note = "M-Pesa's message said this plan payment went through" + (receipt == null ? "" : " (code " + receipt + ")")
+                        + ", but Safaricom's own check says it did not: " + q.desc() + ". No paid period was given.";
+                int claimed = jdbc.update("""
+                        UPDATE mpesa_requests SET result_code = ?, result_desc = ?, status = 'FAILED', updated_at = now()
+                        WHERE id = ? AND result_code IS NULL""", q.code() == null ? -3 : q.code(), note, r.get("id"));
+                if (claimed == 1) {
+                    log.warn("M-Pesa callback for plan request {} said paid but Safaricom's check said {} ({}); not applied", r.get("id"), q.code(), q.desc());
+                    flagForTeam(r, "billing.payment_check_refused", receipt, q.desc(),
+                            note + " Check the M-Pesa statement: if the money did come in, record the payment by hand.");
+                    announce(r, "FAILED");
+                }
+            }
+            default -> {
+                log.info("M-Pesa says plan request {} was paid; Safaricom's check is not final yet ({}), left for the background check", r.get("id"), q.desc());
+                keepCallbackReceipt(r, receipt);
+            }
+        }
+    }
+
+    /** The receipt a callback named, kept (not yet as a result) so the background check can use it once Safaricom confirms. */
+    private void keepCallbackReceipt(Map<String, Object> r, String receipt) {
+        if (receipt != null && !receipt.isBlank()) {
+            jdbc.update("UPDATE mpesa_requests SET receipt = ? WHERE id = ? AND result_code IS NULL",
+                    receipt.length() > 30 ? receipt.substring(0, 30) : receipt, r.get("id"));
+        }
+    }
+
+    /** Safaricom's check on a Daraja plan prompt; null when there is no Daraja account to ask with (or no checkout id). */
+    private DarajaGateway.Query queryDaraja(Map<String, Object> r) {
+        String checkout = (String) r.get("checkout_request_id");
+        if (!"SUBSCRIPTION".equals(r.get("purpose")) || cfg.platformDaraja == null || checkout == null) {
+            return null;
+        }
+        return daraja.query(cfg.platformDaraja, checkout);
+    }
+
+    // ---------------- background check of plan payments whose answer never came ----------------
+
+    /**
+     * Every few minutes: plan prompts still without an answer after two minutes are checked with the provider (PayHero's status,
+     * Safaricom's STK Push Query), so a lost callback never leaves a paid business without its plan. Safe to run twice at once:
+     * {@link #settle} claims the result first, so each payment is recorded once. Prompts with no answer after 48 hours, and
+     * payments whose recording broke half way, are flagged to the team instead of being left waiting.
+     */
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString = "${suite.mpesa.recheck-every-ms:240000}",
+            initialDelayString = "${suite.mpesa.recheck-first-ms:150000}")
+    public void recheckWaiting() {
+        if (!cfg.enabled() || cfg.simulated()) {
+            return;
+        }
+        List<Map<String, Object>> waiting = jdbc.queryForList("""
+                SELECT * FROM mpesa_requests
+                WHERE purpose = 'SUBSCRIPTION' AND result_code IS NULL AND status IN ('PENDING', 'CANCELLED')
+                  AND (checkout_request_id IS NOT NULL OR provider_ref IS NOT NULL)
+                  AND created_at < now() - interval '2 minutes' AND created_at > now() - interval '48 hours'
+                ORDER BY created_at LIMIT 100""");
+        for (Map<String, Object> r : waiting) {
+            try {
+                recheckOne(r);
+            } catch (RuntimeException e) {
+                log.warn("Background check of M-Pesa request {} failed, tried again next time: {}", r.get("id"), e.toString());
+            }
+        }
+        flagUnanswered();
+        flagHalfRecorded();
+    }
+
+    private void recheckOne(Map<String, Object> r) {
+        if ("PAYHERO".equals(r.get("provider"))) {
+            recheckPayHero(r);
+            return;
+        }
+        DarajaGateway.Query q = queryDaraja(r);
+        if (q == null || !q.isFinal()) {
+            return; // still being processed, or Safaricom couldn't be asked: next run
+        }
+        String checkout = (String) r.get("checkout_request_id");
+        // Read again: a message from M-Pesa may have left its code while Safaricom was being asked.
+        String kept = jdbc.queryForObject("SELECT receipt FROM mpesa_requests WHERE id = ?", String.class, r.get("id"));
+        switch (q.state()) {
+            // Safaricom's check gives no M-Pesa code or amount: the amount asked is what was paid, and the checkout id traces it.
+            case "PAID" -> settle(r, 0, "Paid (confirmed by Safaricom's check)", kept, (BigDecimal) r.get("amount"),
+                    "Safaricom's check confirmed the payment; " + (kept == null ? "M-Pesa code not known, " : "") + "checkout " + checkout);
+            case "CANCELLED" -> settle(r, 1032, q.desc(), null, null);
+            default -> settle(r, q.code() == null ? 1 : q.code(), q.desc(), null, null);
+        }
+    }
+
+    /** Plan prompts that reached 48 hours with no final answer: closed and flagged to the team, never left waiting quietly. */
+    private void flagUnanswered() {
+        List<Map<String, Object>> old = jdbc.queryForList("""
+                SELECT * FROM mpesa_requests
+                WHERE purpose = 'SUBSCRIPTION' AND result_code IS NULL AND status IN ('PENDING', 'CANCELLED')
+                  AND (checkout_request_id IS NOT NULL OR provider_ref IS NOT NULL)
+                  AND created_at <= now() - interval '48 hours'
+                ORDER BY created_at LIMIT 100""");
+        for (Map<String, Object> r : old) {
+            String desc = "No final answer from M-Pesa in 48 hours; the team was asked to check it";
+            int claimed = jdbc.update("""
+                    UPDATE mpesa_requests SET result_code = -2, result_desc = ?, status = 'FAILED', updated_at = now()
+                    WHERE id = ? AND result_code IS NULL""", desc, r.get("id"));
+            if (claimed == 1) {
+                log.warn("M-Pesa plan request {} for tenant {} had no answer in 48 hours; flagged", r.get("id"), r.get("tenant_id"));
+                String said = (String) r.get("receipt");
+                flagForTeam(r, "billing.payment_unanswered", said, said == null ? "no answer in 48 hours" : "M-Pesa said paid, never confirmed in 48 hours",
+                        (said == null ? "" : "M-Pesa's message said this was PAID (code " + said + "), but Safaricom's check never confirmed it. ")
+                                + "An M-Pesa prompt for a plan payment (KES " + ((BigDecimal) r.get("amount")).toPlainString() + ", phone " + r.get("phone")
+                                + ", " + r.get("provider") + " " + (r.get("checkout_request_id") != null ? r.get("checkout_request_id") : r.get("provider_ref"))
+                                + ") never got a final answer. No paid period was given. Check the M-Pesa statement: if the money came in, record the payment by hand.");
+            }
+        }
+    }
+
+    /** A plan payment whose result was taken but whose recording stopped half way (for example the server restarted): flagged. */
+    private void flagHalfRecorded() {
+        List<Map<String, Object>> stuck = jdbc.queryForList("""
+                SELECT * FROM mpesa_requests
+                WHERE purpose = 'SUBSCRIPTION' AND result_code = 0 AND status IN ('PENDING', 'CANCELLED')
+                  AND updated_at < now() - interval '10 minutes'
+                ORDER BY created_at LIMIT 100""");
+        for (Map<String, Object> r : stuck) {
+            int moved = jdbc.update("""
+                    UPDATE mpesa_requests SET status = 'UNAPPLIED', result_desc = ?, updated_at = now()
+                    WHERE id = ? AND result_code = 0 AND status IN ('PENDING', 'CANCELLED')""",
+                    "Paid, but switching the plan on stopped half way; the team checks it", r.get("id"));
+            if (moved == 1) {
+                log.error("M-Pesa plan request {} for tenant {} was paid but never finished recording; flagged", r.get("id"), r.get("tenant_id"));
+                flagForTeam(r, "billing.payment_not_applied", (String) r.get("receipt"), "recording stopped half way",
+                        "A plan payment by M-Pesa (KES " + ((BigDecimal) r.get("amount")).toPlainString() + (r.get("receipt") == null ? "" : ", code " + r.get("receipt"))
+                                + ") was received, but switching the plan on stopped half way. Check whether the plan is on; if not, record the payment by hand.");
+            }
+        }
+    }
+
+    /** Tells the team about a plan payment that needs a person: a line in the control panel's log and a note on the business. */
+    private void flagForTeam(Map<String, Object> r, String action, String receipt, String reason, String note) {
+        UUID tenant = (UUID) r.get("tenant_id");
+        Object sub = r.get("subscription_request_id");
+        try {
+            jdbc.update("""
+                    INSERT INTO platform_audit (admin_name, action, tenant_id, detail) VALUES ('System', ?, ?,
+                      jsonb_build_object('request', ?::text, 'mpesaRequest', ?::text, 'receipt', ?::text, 'reason', ?::text))""",
+                    action, tenant, sub == null ? null : sub.toString(), String.valueOf(r.get("id")), receipt, reason);
+            jdbc.update("INSERT INTO tenant_notes (tenant_id, admin_name, note) VALUES (?, 'System', ?)", tenant, note);
+        } catch (RuntimeException e) {
+            log.error("Could not flag M-Pesa request {} ({}) for the team: {}", r.get("id"), action, e.toString());
+        }
     }
 
     /** PayHero's callback: unsigned, so it only tells us to ask PayHero for the real status. */
@@ -610,11 +782,16 @@ public class MpesaService {
 
     /** Record a provider's final answer for a prompt, once. Code 0 is paid; 1032 is the customer cancelling. */
     private void settle(Map<String, Object> r, int code, String desc, String receipt, BigDecimal paidAmount) {
+        settle(r, code, desc, receipt, paidAmount, null);
+    }
+
+    /** As above; {@code checkedNote} says the payment was confirmed by asking the provider (kept with the plan payment). */
+    private void settle(Map<String, Object> r, int code, String desc, String receipt, BigDecimal paidAmount, String checkedNote) {
         UUID id = (UUID) r.get("id");
         UUID tenant = (UUID) r.get("tenant_id");
         UUID user = (UUID) r.get("user_id");
         // Claim the result first, so a repeated callback can't record the money twice.
-        int claimed = jdbc.update("UPDATE mpesa_requests SET result_code = ?, result_desc = ?, receipt = ?, updated_at = now() WHERE id = ? AND result_code IS NULL",
+        int claimed = jdbc.update("UPDATE mpesa_requests SET result_code = ?, result_desc = ?, receipt = coalesce(?, receipt), updated_at = now() WHERE id = ? AND result_code IS NULL",
                 code, desc, receipt, id);
         if (claimed == 0) {
             return;
@@ -631,21 +808,46 @@ public class MpesaService {
         if (paidAmount == null || paidAmount.compareTo(expected.setScale(0, RoundingMode.FLOOR)) < 0) {
             jdbc.update("UPDATE mpesa_requests SET status = 'UNAPPLIED', result_desc = ? WHERE id = ?",
                     "Paid " + (paidAmount == null ? "?" : paidAmount.toPlainString()) + " but " + expected.toPlainString() + " was asked; check and record it by hand", id);
+            if ("SUBSCRIPTION".equals(r.get("purpose"))) {
+                flagForTeam(r, "billing.payment_not_applied", receipt, "amount differs",
+                        "A plan payment by M-Pesa came in for KES " + (paidAmount == null ? "an unknown amount" : paidAmount.toPlainString()) + " but KES "
+                                + expected.toPlainString() + " was asked" + (receipt == null ? "" : " (code " + receipt + ")") + ". No paid period was given. Check it and record it by hand.");
+            }
             announce(r, "UNAPPLIED");
             return;
         }
         if ("SUBSCRIPTION".equals(r.get("purpose"))) {
             boolean[] applied = {true};
-            tx.executeWithoutResult(s -> {
-                Map<String, Object> done = plans.activate((UUID) r.get("subscription_request_id"), "MPESA", receipt);
-                if (Boolean.TRUE.equals(done.get("notApplied"))) {
-                    applied[0] = false;
-                    jdbc.update("UPDATE mpesa_requests SET status = 'UNAPPLIED', result_desc = ? WHERE id = ?",
-                            "Paid, but the plan request was already closed; the team checks it", id);
-                } else {
-                    jdbc.update("UPDATE mpesa_requests SET status = 'PAID' WHERE id = ?", id);
-                }
-            });
+            try {
+                tx.executeWithoutResult(s -> {
+                    UUID subId = (UUID) r.get("subscription_request_id");
+                    if (subId == null) {
+                        throw new IllegalStateException("the plan request this payment was for no longer exists");
+                    }
+                    Map<String, Object> done = checkedNote == null ? plans.activate(subId, "MPESA", receipt)
+                            : plans.activate(subId, "MPESA", receipt, "Automatic (M-Pesa check)", checkedNote.length() > 300 ? checkedNote.substring(0, 300) : checkedNote);
+                    if (Boolean.TRUE.equals(done.get("notApplied"))) {
+                        applied[0] = false;
+                        jdbc.update("UPDATE mpesa_requests SET status = 'UNAPPLIED', result_desc = ? WHERE id = ?",
+                                "Paid, but the plan request was already closed; the team checks it", id);
+                    } else {
+                        jdbc.update("UPDATE mpesa_requests SET status = 'PAID' WHERE id = ?", id);
+                    }
+                });
+            } catch (RuntimeException e) {
+                // The money was taken but the plan could not be switched on: never leave it waiting. It ends as not applied and the team is told.
+                log.error("M-Pesa {} for tenant {} (request {}) was paid but the plan could not be switched on", receipt, tenant, id, e);
+                String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                why = why.length() > 200 ? why.substring(0, 200) : why;
+                jdbc.update("UPDATE mpesa_requests SET status = 'UNAPPLIED', result_desc = ?, updated_at = now() WHERE id = ?",
+                        "Paid, but the plan could not be switched on (" + why + "); the team checks it and switches it on by hand", id);
+                flagForTeam(r, "billing.payment_not_applied", receipt, why,
+                        "A plan payment by M-Pesa (KES " + expected.toPlainString() + (receipt == null ? "" : ", code " + receipt)
+                                + ") was received, but the plan could not be switched on because of an error (" + why + "). No paid period was given. "
+                                + "Record the payment by hand.");
+                announce(r, "UNAPPLIED");
+                return;
+            }
             if (!applied[0]) {
                 log.warn("M-Pesa {} for tenant {} was not applied: the plan request was closed", receipt, tenant);
                 announce(r, "UNAPPLIED");
