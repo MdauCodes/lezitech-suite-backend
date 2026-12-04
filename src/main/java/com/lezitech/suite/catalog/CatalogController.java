@@ -35,7 +35,7 @@ public class CatalogController {
             i.id, i.category_id, c.name AS category_name, i.name, i.kind, i.sku, i.barcode, i.unit, i.price, i.cost,
             i.wholesale_price, i.wholesale_min_qty, i.tax_rate, i.track_stock, i.reorder_level, i.duration_min, i.station,
             i.needs_prescription, i.options, coalesce(i.color, c.color) AS color, i.active, i.commission_rate,
-            i.photo_file_id, i.allergens, i.allergen_note, i.buy_unit, i.buy_size, i.buy_price, i.pack_price,
+            i.photo_file_id, i.description, i.allergens, i.allergen_note, i.buy_unit, i.buy_size, i.buy_price, i.pack_price,
             (i.unavailable_until IS NOT NULL AND i.unavailable_until > now()) AS finished, i.finished_by_stock,
             i.sold_by_weight, i.age_restricted, i.count_nightly, i.baked_daily, i.day_old_of, i.variant_of, i.variant_values, i.variant_axes,
             coalesce((SELECT sum(qty) FROM stock_levels s WHERE s.item_id = i.id
@@ -157,6 +157,15 @@ public class CatalogController {
         return saved;
     }
 
+    /** What the owner wrote about it, or null when empty. */
+    private static String description(Body b) {
+        String d = b.str("description", "").trim();
+        if (d.length() > 1000) {
+            throw ApiException.bad("Keep the description under 1,000 letters");
+        }
+        return d.isEmpty() ? null : d;
+    }
+
     @PutMapping("/items/{id}")
     public Map<String, Object> updateItem(@PathVariable UUID id, @RequestBody Map<String, Object> raw) {
         TenantContext.requireRole("MANAGER", "STOREKEEPER");
@@ -185,7 +194,9 @@ public class CatalogController {
                 UPDATE items SET name = :name, kind = :kind, category_id = :categoryId, sku = :sku, barcode = :barcode,
                        unit = :unit, price = :price, cost = :cost, wholesale_price = :wp, wholesale_min_qty = :wmin,
                        tax_rate = :tax, track_stock = :track, reorder_level = :reorder, duration_min = :dur, station = :station,
-                       needs_prescription = :rx, options = cast(:options as jsonb), active = :active
+                       needs_prescription = :rx, options = cast(:options as jsonb), active = :active,
+                       -- An older copy of the page sends no description, and must not wipe it.
+                       description = CASE WHEN :hasDescription THEN :description ELSE description END
                  WHERE id = :id""",
                 "id", id, "name", b.str("name"), "kind", kind,
                 "categoryId", b.has("categoryId") ? UUID.fromString(b.str("categoryId")) : null,
@@ -196,6 +207,7 @@ public class CatalogController {
                 "track", b.bool("trackStock", "PRODUCT".equals(kind)), "reorder", b.num("reorderLevel", BigDecimal.ZERO),
                 "dur", b.integer("durationMin", null), "station", b.str("station", null),
                 "rx", b.bool("needsPrescription", false), "options", db.toJson(b.raw("options")),
+                "hasDescription", raw.containsKey("description"), "description", description(b),
                 "active", b.bool("active", true));
         // Buy by the carton, sell by the piece: the pack's name, pieces in it, its buying price and (optional) selling price.
         if ("PRODUCT".equals(kind) && b.has("packSize")) {
@@ -428,9 +440,9 @@ public class CatalogController {
     /** The columns that hold numbers, and what to call them when one can't be read. */
     private static final Map<String, String> IMPORT_NUMBERS = new java.util.LinkedHashMap<>();
     /** The columns that hold words, and the longest each can be. */
-    private static final Map<String, Integer> IMPORT_LENGTHS = Map.of("name", 200, "group", 150, "barcode", 60, "sku", 60, "unit", 20, "pack", 20);
+    private static final Map<String, Integer> IMPORT_LENGTHS = Map.of("name", 200, "group", 150, "barcode", 60, "sku", 60, "unit", 20, "pack", 20, "description", 1000);
     private static final Map<String, String> IMPORT_WORDS = Map.of("name", "name", "group", "main product", "barcode", "barcode", "sku", "product code",
-            "unit", "\"sold by\"", "pack", "pack name");
+            "unit", "\"sold by\"", "pack", "pack name", "description", "description");
 
     static {
         IMPORT_NUMBERS.put("price", "selling price");
@@ -579,10 +591,10 @@ public class CatalogController {
                 UPDATE items SET category_id = coalesce(:cat, category_id), barcode = coalesce(:barcode, barcode),
                        sku = coalesce(:sku, sku), unit = coalesce(:unit, unit), price = coalesce(:price, price),
                        cost = coalesce(:cost, cost), reorder_level = coalesce(:reorder, reorder_level),
-                       tax_rate = coalesce(:tax, tax_rate) WHERE id = :id""",
+                       tax_rate = coalesce(:tax, tax_rate), description = coalesce(:description, description) WHERE id = :id""",
                 "id", id, "cat", catId, "barcode", b.str("barcode", null), "sku", b.str("sku", null), "unit", b.str("unit", null),
                 "price", b.num("price", null), "cost", b.num("cost", null), "reorder", b.num("reorderLevel", null),
-                "tax", b.num("taxRate", null));
+                "tax", b.num("taxRate", null), "description", description(b));
         // Pack columns: "Pack" (carton), "Pieces in a pack", "Pack buying price", "Pack selling price".
         BigDecimal packSize = b.num("packSize", null);
         if (packSize != null && packSize.compareTo(BigDecimal.ONE) > 0) {

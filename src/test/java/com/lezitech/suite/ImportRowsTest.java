@@ -78,6 +78,25 @@ class ImportRowsTest extends IntegrationTest {
     }
 
     @Test
+    void theDescriptionIsKeptUnlessItIsChanged() {
+        String owner = token(signup("retail"));
+        rows(owner, Map.of("name", "Zz Honey", "price", 500, "description", "From Baringo, in a glass jar"), Map.of("group", "Zz Oil", "size", "1L", "price", 350, "description", "Sunflower"));
+        JsonNode honey = named(owner, "Zz Honey");
+        assertThat(honey.at("/description").asText()).isEqualTo("From Baringo, in a glass jar");
+        assertThat(named(owner, "Zz Oil 1L").at("/description").asText()).isEqualTo("Sunflower");
+        rows(owner, Map.of("name", "Zz Honey", "price", 550));
+        assertThat(named(owner, "Zz Honey").at("/description").asText()).isEqualTo("From Baringo, in a glass jar");
+        // An older page saves without the description: it stays. Saving it empty takes it away.
+        String path = "/items/" + honey.at("/id").asText();
+        call("PUT", path, owner, Map.of("name", "Zz Honey", "price", 560));
+        assertThat(named(owner, "Zz Honey").at("/description").asText()).isEqualTo("From Baringo, in a glass jar");
+        call("PUT", path, owner, Map.of("name", "Zz Honey", "price", 560, "description", " "));
+        assertThat(named(owner, "Zz Honey").at("/description").isNull()).isTrue();
+        Res r = rows(owner, Map.of("name", "Zz Long", "price", 5, "description", "a".repeat(1001)));
+        assertThat(r.at("/rowProblems/0").asText()).contains("description is too long");
+    }
+
+    @Test
     void aRowTheDatabaseRefusesIsUndoneAndTheRestGoIn() {
         String owner = token(signup("retail"));
         Res r = rows(owner,
