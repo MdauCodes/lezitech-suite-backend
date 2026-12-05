@@ -66,6 +66,37 @@ class ImportRowsTest extends IntegrationTest {
     }
 
     @Test
+    void newSizesAreAddedNotChanged() {
+        String owner = token(signup("retail"));
+        Map<?, ?> one = Map.of("group", "Zz Oil", "size", "1L", "price", 350), two = Map.of("group", "Zz Oil", "size", "2L", "price", 680);
+        Res r = rows(owner, one, two, Map.of("name", "Zz Plain", "price", 20));
+        assertThat(r.at("/created").asInt()).isEqualTo(3);
+        assertThat(r.at("/updated").asInt()).isZero();
+        r = rows(owner, one, Map.of("group", "Zz Oil", "size", "5L", "price", 1600));
+        assertThat(r.at("/created").asInt()).isEqualTo(1);
+        assertThat(r.at("/updated").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void theDescriptionIsKeptUnlessItIsChanged() {
+        String owner = token(signup("retail"));
+        rows(owner, Map.of("name", "Zz Honey", "price", 500, "description", "From Baringo, in a glass jar"), Map.of("group", "Zz Oil", "size", "1L", "price", 350, "description", "Sunflower"));
+        JsonNode honey = named(owner, "Zz Honey");
+        assertThat(honey.at("/description").asText()).isEqualTo("From Baringo, in a glass jar");
+        assertThat(named(owner, "Zz Oil 1L").at("/description").asText()).isEqualTo("Sunflower");
+        rows(owner, Map.of("name", "Zz Honey", "price", 550));
+        assertThat(named(owner, "Zz Honey").at("/description").asText()).isEqualTo("From Baringo, in a glass jar");
+        // An older page saves without the description: it stays. Saving it empty takes it away.
+        String path = "/items/" + honey.at("/id").asText();
+        call("PUT", path, owner, Map.of("name", "Zz Honey", "price", 560));
+        assertThat(named(owner, "Zz Honey").at("/description").asText()).isEqualTo("From Baringo, in a glass jar");
+        call("PUT", path, owner, Map.of("name", "Zz Honey", "price", 560, "description", " "));
+        assertThat(named(owner, "Zz Honey").at("/description").isNull()).isTrue();
+        Res r = rows(owner, Map.of("name", "Zz Long", "price", 5, "description", "a".repeat(1001)));
+        assertThat(r.at("/rowProblems/0").asText()).contains("description is too long");
+    }
+
+    @Test
     void aRowTheDatabaseRefusesIsUndoneAndTheRestGoIn() {
         String owner = token(signup("retail"));
         Res r = rows(owner,
@@ -75,6 +106,18 @@ class ImportRowsTest extends IntegrationTest {
         assertThat(r.at("/skipped").asInt()).isEqualTo(1);
         assertThat(named(owner, "Zz Deep")).isNull();
         assertThat(named(owner, "Zz After").at("/categoryName").asText()).isEqualTo("Zz New");
+    }
+
+    @Test
+    void aNameMatchWinsOverABarcodeMatchOnAnotherProduct() {
+        String owner = token(signup("retail"));
+        rows(owner, Map.of("name", "Zz Match A", "price", 10), Map.of("name", "Zz Match B", "price", 20, "barcode", "6001234500099"));
+        // The row is A by name and B by barcode: A is the one it lands on (it cannot take B's barcode, so it is named and left out), and B is never touched.
+        Res r = rows(owner, Map.of("name", " zz match a ", "price", 55, "barcode", "6001234500099"), Map.of("name", "Zz Match A", "price", 66));
+        assertThat(r.at("/skipped").asInt()).isEqualTo(1);
+        assertThat(r.at("/rowProblems/0").asText()).containsIgnoringCase("zz match a");
+        assertThat(named(owner, "Zz Match A").at("/price").asDouble()).isEqualTo(66);
+        assertThat(named(owner, "Zz Match B").at("/price").asDouble()).isEqualTo(20);
     }
 
     @Test
@@ -122,5 +165,54 @@ class ImportRowsTest extends IntegrationTest {
         rows(shop, Map.of("name", "Zz Rice", "price", 180));
         assertThat(named(shop, "Zz Rice").at("/kind").asText()).isEqualTo("PRODUCT");
         assertThat(named(shop, "Zz Rice").at("/trackStock").asBoolean()).isTrue();
+    }
+
+    @Test
+    void vatPercentIsReadFromTheSheet() {
+        String owner = token(signup("retail"));
+        Res r = rows(owner,
+                Map.of("name", "Zz V16", "price", 10, "taxRate", "16%"),
+                Map.of("name", "Zz V8", "price", 10, "taxRate", 8),
+                Map.of("name", "Zz VEx", "price", 10, "taxRate", "Zero rated"),
+                Map.of("name", "Zz VE", "price", 10, "taxRate", "E"),
+                Map.of("name", "Zz VZero", "price", 10, "taxRate", 0),
+                Map.of("name", "Zz VDefault", "price", 10),
+                Map.of("name", "Zz VBad", "price", 10, "taxRate", "sixteen"),
+                Map.of("name", "Zz VBig", "price", 10, "taxRate", 150));
+        assertThat(r.at("/created").asInt()).isEqualTo(6);
+        assertThat(r.at("/skipped").asInt()).isEqualTo(2);
+        assertThat(r.at("/rowProblems/0").asText()).isEqualTo("Zz VBad: we can't read its VAT percent, \"sixteen\"");
+        assertThat(r.at("/rowProblems/1").asText()).isEqualTo("Zz VBig: its VAT percent, \"150\", must be between 0 and 100");
+        assertThat(named(owner, "Zz V8").at("/taxRate").asDouble()).isEqualTo(8);
+        assertThat(named(owner, "Zz VEx").at("/taxRate").asDouble()).isZero();
+        assertThat(named(owner, "Zz VE").at("/taxRate").asDouble()).isZero();
+        assertThat(named(owner, "Zz VZero").at("/taxRate").asDouble()).isZero();
+        assertThat(named(owner, "Zz VDefault").at("/taxRate").asDouble()).isEqualTo(16);
+        rows(owner, Map.of("name", "Zz V8", "price", 12), Map.of("name", "Zz VDefault", "taxRate", "exempt"));
+        assertThat(named(owner, "Zz V8").at("/taxRate").asDouble()).isEqualTo(8);
+        assertThat(named(owner, "Zz VDefault").at("/taxRate").asDouble()).isZero();
+    }
+
+    @Test
+    void customerCreditLimitsAsTextAreReadAndOnlyTheBadRowIsLeftOut() {
+        String owner = token(signup("retail"));
+        Res r = post("/customers/import", owner, Map.of("rows", List.of(
+                Map.of("name", "Zz Wanjiru", "creditLimit", "KES 5,000"),
+                Map.of("name", "Zz Otieno", "creditLimit", "lots"),
+                Map.of("name", "Zz Achieng", "creditLimit", "-5"),
+                Map.of("name", "Zz Kamau"))));
+        assertThat(r.status()).as(r.body().toString()).isEqualTo(200);
+        assertThat(r.at("/created").asInt()).isEqualTo(2);
+        assertThat(r.at("/skipped").asInt()).isEqualTo(2);
+        assertThat(r.at("/rowProblems/0").asText()).isEqualTo("Zz Otieno: we can't read its credit limit, \"lots\"");
+        assertThat(r.at("/rowProblems/1").asText()).isEqualTo("Zz Achieng: its credit limit is below zero");
+        JsonNode wanjiru = null;
+        for (JsonNode c : get("/customers", owner).body()) {
+            if ("Zz Wanjiru".equals(c.at("/name").asText())) {
+                wanjiru = c;
+            }
+        }
+        assertThat(wanjiru).isNotNull();
+        assertThat(wanjiru.at("/creditLimit").asDouble()).isEqualTo(5000);
     }
 }

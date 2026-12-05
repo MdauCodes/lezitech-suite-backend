@@ -34,6 +34,7 @@ class AccessPolicyTest extends IntegrationTest {
         // Take customers away: the cashier can't add customers, but the till can still look them up.
         assertThat(setAccess(owner, Map.of("CASHIER", Map.of("modules", List.of("pos", "sales")))).status()).isEqualTo(200);
         assertThat(post("/customers", cashier, Map.of("name", "Blocked", "phone", "0711000999")).status()).isEqualTo(403);
+        assertThat(post("/customers/import", cashier, Map.of("rows", List.of(Map.of("name", "Blocked Too")))).status()).isEqualTo(403);
         assertThat(get("/customers", cashier).status()).isEqualTo(200);
         assertThat(get("/reports/sales", cashier).status()).isEqualTo(403);
     }
