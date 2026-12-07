@@ -118,8 +118,55 @@ public class OrderController {
     @PatchMapping("/{id}/lines/{lineId}")
     public Map<String, Object> updateLine(@PathVariable UUID id, @PathVariable UUID lineId, @RequestBody Map<String, Object> raw) {
         orders.requireOpen(id);
-        orders.requireNotCatering(id, "change dishes");
         Body b = new Body(raw);
+        if (raw.containsKey("staffId")) {
+            // Who did the service. Commission is worked out from order_lines.staff_id (CommissionController), so this
+            // fixes the credit on a saved bill. It touches no price, quantity or total, so it needs no approval.
+            db.one("Line", "SELECT id FROM order_lines WHERE id = :lineId AND order_id = :id", "id", id, "lineId", lineId);
+            Object sv = raw.get("staffId");
+            UUID staff = null;
+            if (sv != null && !sv.toString().isBlank()) {
+                try {
+                    staff = UUID.fromString(sv.toString().trim());
+                } catch (IllegalArgumentException e) {
+                    throw ApiException.bad("That staff member isn't on this business");
+                }
+                Long ok = db.value("SELECT count(*) FROM users WHERE id = :sid AND tenant_id = :t AND active", Long.class, "sid", staff);
+                if (ok == null || ok == 0) {
+                    throw ApiException.bad("That staff member isn't on this business");
+                }
+            }
+            // A stylist may only claim a service nobody is on yet, and only for themselves: moving someone else's work
+            // (and its commission) is for the till staff, a manager or the owner.
+            String role = TenantContext.caller().role();
+            UUID current = db.value("SELECT staff_id FROM order_lines WHERE id = :lineId AND order_id = :id", UUID.class, "lineId", lineId, "id", id);
+            if ("STYLIST".equals(role)) {
+                if (current != null || staff == null || !staff.equals(TenantContext.userId())) {
+                    throw ApiException.forbidden("You can only put your own name on a service nobody is on yet. Ask the front desk to change it.");
+                }
+            }
+            // Clearing the name can credit a counter sale to whoever rang it up (reports fall back to them), so only
+            // the owner or a manager may take a name off. Anyone at the till may still put the right name on.
+            if (staff == null && current != null && !"OWNER".equals(role) && !"MANAGER".equals(role)) {
+                throw ApiException.forbidden("Only the owner or a manager can take a name off a service. Choose who did it instead.");
+            }
+            db.exec("UPDATE order_lines SET staff_id = :sid WHERE id = :lineId AND order_id = :id", "sid", staff, "lineId", lineId, "id", id);
+            if (current != null && !current.equals(staff)) {
+                // Moving work (and its commission) from one person to another leaves a trail.
+                Map<String, Object> l = db.one("Line", """
+                        SELECT l.name, o.number, (SELECT name FROM users WHERE id = :was) AS was, (SELECT name FROM users WHERE id = :now) AS now
+                        FROM order_lines l JOIN orders o ON o.id = l.order_id WHERE l.id = :lineId""",
+                        "lineId", lineId, "was", current, "now", staff);
+                activity.record("STAFF_CHANGED", com.lezitech.suite.activity.ActivityLog.NOTICE,
+                        l.get("name") + " on #" + l.get("number") + " moved from " + l.get("was") + " to "
+                                + (l.get("now") == null ? "nobody" : l.get("now")),
+                        id, null, null, null, Map.of());
+            }
+            if (!raw.containsKey("qty") && !raw.containsKey("discount") && !raw.containsKey("note")) {
+                return orders.detail(id);
+            }
+        }
+        orders.requireNotCatering(id, "change dishes");
         Map<String, Object> line = db.one("Line", "SELECT * FROM order_lines WHERE id = :lineId AND order_id = :id", "id", id, "lineId", lineId);
         if (!"PENDING".equals(line.get("kitchenStatus"))) {
             // A manager, or a manager's PIN at the till: the kitchen already has this dish.
@@ -144,6 +191,11 @@ public class OrderController {
         // the bill is worth nothing by the time they answer. Adding to it, or serving it, carries on as normal.
         boolean takingOff = qty.compareTo((BigDecimal) line.get("qty")) < 0
                 || newDiscount.compareTo((BigDecimal) line.get("discount")) > 0;
+        if (takingOff && "STYLIST".equals(TenantContext.caller().role()) && line.get("staffId") != null
+                && !line.get("staffId").toString().equals(TenantContext.userId().toString())) {
+            // Otherwise a stylist could take a colleague's service off and add it again in their own name.
+            throw ApiException.forbidden("This service is in a colleague's name. Ask the front desk to change it.");
+        }
         if (takingOff) {
             requests.requireNoOpenAsk(id, "taking anything off it");
             // Correcting a draft is free; once the kitchen has it or the bill is printed, a manager agrees.

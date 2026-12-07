@@ -135,6 +135,11 @@ public class OrderService {
             Body sl = new Body(raw);
             if (sl.has("staffId")) {
                 UUID sid = staffIdOrBad(sl.str("staffId"));
+                // A stylist adds work in their own name only, so they can't book a colleague's service (and its
+                // commission) to themselves by taking it off and adding it again.
+                if ("STYLIST".equals(TenantContext.caller().role()) && !sid.equals(TenantContext.userId())) {
+                    throw ApiException.forbidden("You can only add services in your own name. Ask the front desk to add it for someone else.");
+                }
                 if (!staffIds.contains(sid)) {
                     staffIds.add(sid);
                 }

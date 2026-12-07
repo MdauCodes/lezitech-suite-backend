@@ -236,7 +236,8 @@ public class SectorCatalog {
             String m = modules.get(i).asText();
             boolean drop = ("floor".equals(m) && !features.path("tables").asBoolean(false))
                     || ("kitchen".equals(m) && !features.path("kitchen").asBoolean(false))
-                    || ("bookings".equals(m) && !features.path("appointments").asBoolean(false));
+                    // A car wash takes no bookings but keeps the screen as its car queue (walk-ins).
+                    || ("bookings".equals(m) && !features.path("appointments").asBoolean(false) && !features.path("walkIns").asBoolean(false));
             if (drop) {
                 modules.remove(i);
             }

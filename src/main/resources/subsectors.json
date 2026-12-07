@@ -2993,6 +2993,7 @@
       },
       "features": {
         "appointments": false,
+        "walkIns": true,
         "commissions": true,
         "loyalty": true
       },

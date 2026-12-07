@@ -27,7 +27,12 @@ class SubSectorFitTest extends IntegrationTest {
         }
         assertThat(modules("restaurant", "ice-cream")).doesNotContain("\"kitchen\"");
         assertThat(modules("beauty", "cosmetics")).doesNotContain("\"bookings\"").contains("\"pos\"");
-        assertThat(modules("beauty", "car-wash")).doesNotContain("\"bookings\"").contains("\"pos\"");
+    }
+
+    @Test
+    void aCarWashKeepsTheScreenAsItsWalkInQueue() {
+        // No appointments, but cars wait in a queue: the bookings screen stays, shown as "Car queue" without the diary.
+        assertThat(modules("beauty", "car-wash")).contains("\"bookings\"").contains("\"pos\"");
     }
 
     @Test

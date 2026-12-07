@@ -111,7 +111,9 @@ public class BookingController {
     @PostMapping
     public Map<String, Object> book(@RequestBody Map<String, Object> raw) {
         Body b = new Body(raw);
-        Instant start = b.instant("startsAt");
+        boolean walkIn = b.bool("walkIn", false);
+        // A walk-in is here now: the start time is ignored.
+        Instant start = walkIn ? Instant.now() : b.instant("startsAt");
         UUID itemId = b.has("itemId") ? idOrBad(b.str("itemId"), "That service") : null;
         Integer minutes = b.integer("durationMin", null);
         if (minutes == null && itemId != null) {
@@ -122,7 +124,8 @@ public class BookingController {
         if (staffId != null && !inThisBusiness(staffId, true)) {
             throw ApiException.bad("That staff member isn't on this business, so they can't be booked");
         }
-        if (staffId != null && Boolean.TRUE.equals(db.value("""
+        // A walk-in may wait for a busy stylist, so the double-booking check is skipped for them.
+        if (!walkIn && staffId != null && Boolean.TRUE.equals(db.value("""
                 SELECT exists(SELECT 1 FROM appointments WHERE staff_id = :staffId AND status IN ('BOOKED','ARRIVED')
                   AND starts_at < :end AND ends_at > :start)""", Boolean.class,
                 "staffId", staffId, "start", Timestamp.from(start), "end", Timestamp.from(end)))) {
@@ -130,10 +133,15 @@ public class BookingController {
         }
         UUID customerId = b.has("customerId") ? idOrBad(b.str("customerId"), "That client") : null;
         String name = b.str("customerName", null);
-        if (customerId == null && b.has("phone")) {
+        // A car wash sends the number plate as the name: keep it on the visit only, no customer record.
+        boolean plateOnly = walkIn && b.bool("plate", false);
+        if (plateOnly) {
+            customerId = null;
+        }
+        if (customerId == null && !plateOnly && b.has("phone")) {
             customerId = db.value("SELECT id FROM customers WHERE phone = :phone LIMIT 1", UUID.class, "phone", b.str("phone"));
         }
-        if (customerId == null && name != null) {
+        if (customerId == null && !plateOnly && name != null) {
             customerId = db.insert("INSERT INTO customers (tenant_id, name, phone) VALUES (:t, :name, :phone) RETURNING id",
                     "name", name, "phone", b.str("phone", null));
         }
@@ -144,10 +152,11 @@ public class BookingController {
             throw ApiException.bad("Add the client's name");
         }
         UUID id = db.insert("""
-                INSERT INTO appointments (tenant_id, customer_id, customer_name, phone, item_id, staff_id, starts_at, ends_at, notes)
-                VALUES (:t, :customerId, :name, :phone, :itemId, :staffId, :start, :end, :notes) RETURNING id""",
+                INSERT INTO appointments (tenant_id, customer_id, customer_name, phone, item_id, staff_id, starts_at, ends_at, notes, status)
+                VALUES (:t, :customerId, :name, :phone, :itemId, :staffId, :start, :end, :notes, COALESCE(cast(:status as varchar), 'BOOKED')) RETURNING id""",
                 "customerId", customerId, "name", name, "phone", b.str("phone", null), "itemId", itemId, "staffId", staffId,
-                "start", Timestamp.from(start), "end", Timestamp.from(end), "notes", b.str("notes", null));
+                "start", Timestamp.from(start), "end", Timestamp.from(end), "notes", b.str("notes", null),
+                "status", walkIn ? "ARRIVED" : null);
         return db.one("Appointment", "SELECT * FROM appointments WHERE id = :id", "id", id);
     }
 
