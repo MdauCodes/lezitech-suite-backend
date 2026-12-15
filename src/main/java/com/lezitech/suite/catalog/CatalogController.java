@@ -353,6 +353,7 @@ public class CatalogController {
         }
         // One import at a time per business: a second try sent while the first is still saving (a dropped connection on a long list)
         // waits for it, then finds the products the first one made instead of adding them again.
+        db.list("SELECT set_config('lock_timeout', '60s', true) AS t");
         db.list("SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtext(cast(:k as text)))) x", "k", "items-import:" + TenantContext.tenantId());
         UUID loc = db.value("SELECT id FROM locations WHERE is_default LIMIT 1", UUID.class);
         Map<String, UUID> cats = new HashMap<>();
