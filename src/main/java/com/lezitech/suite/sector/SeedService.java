@@ -85,7 +85,8 @@ public class SeedService {
                 String kind = i.has("kind") ? i.get("kind").asText()
                         : "RESTAURANT".equals(pack.get("posMode").asText()) ? "MENU" : "PRODUCT";
                 boolean counts = i.path("countNightly").asBoolean(false);
-                boolean tracks = "PRODUCT".equals(kind) || counts;
+                // "track": false is for a product with nothing to count, such as a water refill (it can still be ordered online).
+                boolean tracks = i.path("track").asBoolean("PRODUCT".equals(kind) || counts);
                 UUID itemId = db.insert("""
                         INSERT INTO items (tenant_id, category_id, name, kind, unit, price, cost, wholesale_price, wholesale_min_qty,
                                            barcode, track_stock, reorder_level, duration_min, station, needs_prescription, options, color, tax_rate)

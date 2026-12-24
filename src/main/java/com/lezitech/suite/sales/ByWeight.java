@@ -15,6 +15,12 @@ public final class ByWeight {
 
     private static final BigDecimal MAX = BigDecimal.valueOf(1000);
 
+    /**
+     * "How much was sold, in which unit, for how much", from order_lines aliased {@code l}: the columns every such
+     * question uses, so litres are never added up one way in one report and another way elsewhere.
+     */
+    public static final String SOLD_COLUMNS = "max(l.unit_name) AS unit, sum(l.qty) AS qty, sum(l.line_total) AS amount";
+
     private ByWeight() {
     }
 

@@ -193,7 +193,9 @@ public class CatalogController {
         }
         db.exec("""
                 UPDATE items SET name = :name, kind = :kind, category_id = :categoryId, sku = :sku, barcode = :barcode,
-                       unit = :unit, price = :price, cost = :cost, wholesale_price = :wp, wholesale_min_qty = :wmin,
+                       -- A measured item's unit says kg or litres: it stays unless a new one is sent.
+                       unit = CASE WHEN sold_by_weight AND NOT :hasUnit THEN unit ELSE :unit END,
+                       price = :price, cost = :cost, wholesale_price = :wp, wholesale_min_qty = :wmin,
                        tax_rate = :tax, track_stock = :track, reorder_level = :reorder, duration_min = :dur, station = :station,
                        needs_prescription = :rx, options = cast(:options as jsonb), active = :active,
                        -- An older copy of the page sends no description, and must not wipe it.
@@ -201,7 +203,7 @@ public class CatalogController {
                  WHERE id = :id""",
                 "id", id, "name", b.str("name"), "kind", kind,
                 "categoryId", b.has("categoryId") ? UUID.fromString(b.str("categoryId")) : null,
-                "sku", b.str("sku", null), "barcode", b.str("barcode", null), "unit", b.str("unit", "pc"),
+                "sku", b.str("sku", null), "barcode", b.str("barcode", null), "unit", b.str("unit", "pc"), "hasUnit", b.has("unit"),
                 "price", b.num("price", BigDecimal.ZERO), "cost", b.num("cost", BigDecimal.ZERO),
                 "wp", b.num("wholesalePrice", null), "wmin", b.num("wholesaleMinQty", null),
                 "tax", b.num("taxRate", new BigDecimal("16")),
@@ -598,7 +600,7 @@ public class CatalogController {
         }
         db.exec("""
                 UPDATE items SET category_id = coalesce(:cat, category_id), barcode = coalesce(:barcode, barcode),
-                       sku = coalesce(:sku, sku), unit = coalesce(:unit, unit), price = coalesce(:price, price),
+                       sku = coalesce(:sku, sku), unit = CASE WHEN sold_by_weight THEN unit ELSE coalesce(:unit, unit) END, price = coalesce(:price, price),
                        cost = coalesce(:cost, cost), reorder_level = coalesce(:reorder, reorder_level),
                        tax_rate = coalesce(:tax, tax_rate), description = coalesce(:description, description) WHERE id = :id""",
                 "id", id, "cat", catId, "barcode", b.str("barcode", null), "sku", b.str("sku", null), "unit", b.str("unit", null),

@@ -87,11 +87,91 @@ class RefillShopTest extends IntegrationTest {
                     continue;
                 }
                 assertThat(items.contains("20L water refill")).isEqualTo(c.water());
+                if (c.water()) {
+                    for (String refill : List.of("20L water refill", "10L water refill", "5L water refill")) {
+                        assertThat(item(t, refill).get("kind").asText()).isEqualTo("PRODUCT");
+                        assertThat(item(t, refill).get("trackStock").asBoolean()).isFalse();
+                    }
+                }
                 assertThat(items.contains("13kg gas refill")).isEqualTo(c.gas());
                 assertThat(items.contains("Gas regulator")).isEqualTo(c.gas());
                 assertThat(items.contains(OIL)).isEqualTo(c.oil());
             }
         }
+    }
+
+    /** A water refill has nothing to count: it sells with no stock, stays off the stock and low-stock lists and can be ordered online. */
+    @Test
+    void waterRefillsSellWithoutAStockCount() {
+        Res r = signup(Map.of("water", true, "gas", false, "oil", false), true);
+        owner = token(r.body());
+        post("/shifts/open", owner, Map.of("openingCash", 0));
+        String id = item(owner, "20L water refill").get("id").asText();
+        Res sale = sell(Map.of("itemId", id, "qty", 3));
+        assertThat(total(sale)).isEqualByComparingTo("150");
+        assertThat(total(pay(sale.at("/id").asText(), 150))).isEqualByComparingTo("150");
+        assertThat(names(owner, "/stock")).contains("New 20L bottle with water").doesNotContain("20L water refill");
+        assertThat(get("/reports/dashboard", owner).body().get("topItems").toString()).contains("20L water refill");
+        assertThat(get("/reports/back-office", owner).body().get("lowStock").toString()).doesNotContain("water refill");
+        assertThat(get("/public/menu/" + r.at("/tenant/slug").asText(), null).body().get("items").toString()).contains("20L water refill");
+    }
+
+    @Test
+    void theAnswersComeBackWithTheSession() {
+        Res r = signup(Map.of("water", false, "gas", false, "oil", true), false);
+        assertThat(r.at("/tenant/settings/setupAnswers/oil").asBoolean()).isTrue();
+        assertThat(r.at("/tenant/settings/setupAnswers/water").asBoolean(true)).isFalse();
+    }
+
+    @Test
+    void savingOrImportingAnOilItemKeepsItInLitres() {
+        oilShop();
+        String id = item(owner, OIL).get("id").asText();
+        assertThat(call("PUT", "/items/" + id, owner, Map.of("name", OIL, "price", 300, "trackStock", true)).status()).isEqualTo(200);
+        assertThat(item(owner, OIL).get("unit").asText()).isEqualTo("L");
+        Res in = post("/items/import", owner, Map.of("rows", List.of(Map.of("name", OIL, "price", 310, "unit", "pc"))));
+        assertThat(in.status()).as(in.body().toString()).isEqualTo(200);
+        assertThat(item(owner, OIL).get("unit").asText()).isEqualTo("L");
+        assertThat(item(owner, OIL).get("price").decimalValue()).isEqualByComparingTo("310");
+    }
+
+    @Test
+    void aBuyOneGetOneDealLeavesLitresAlone() {
+        oilShop();
+        String id = item(owner, OIL).get("id").asText();
+        assertThat(post("/menu-tools/deals", owner, Map.of("name", "Oil 1+1", "kind", "BOGO", "buy", 1, "get", 1,
+                "items", List.of(Map.of("itemId", id)))).status()).isEqualTo(200);
+        assertThat(total(sell(Map.of("itemId", id, "qty", 2)))).isEqualByComparingTo("580");
+    }
+
+    @Test
+    void theKitchenCannotSwapKilosForLitres() {
+        JsonNode s = signup("restaurant");
+        owner = token(s);
+        String slug = s.at("/tenant/slug").asText();
+        String table = get("/floors", owner).body().get(0).get("tables").get(0).get("id").asText();
+        List<JsonNode> dishes = new ArrayList<>();
+        get("/public/menu/" + slug, null).body().get("items").forEach(i -> {
+            if (!i.get("soldOut").asBoolean() && i.get("options").isEmpty() && "MENU".equals(i.get("kind").asText())) {
+                dishes.add(i);
+            }
+        });
+        String[] units = {"kg", "L", "kg"};
+        for (int i = 0; i < 3; i++) {
+            assertThat(call("PUT", "/items/" + dishes.get(i).get("id").asText(), owner, Map.of("name", dishes.get(i).get("name").asText(),
+                    "kind", "MENU", "price", 400, "unit", units[i], "soldByWeight", true, "trackStock", false)).status()).isEqualTo(200);
+        }
+        Res placed = post("/public/orders/" + slug, null, Map.of("tableId", table, "lines", List.of(Map.of("itemId", dishes.get(0).get("id").asText(), "qty", 1))));
+        assertThat(placed.status()).as(placed.body().toString()).isEqualTo(200);
+        String line = null;
+        for (JsonNode t : get("/kitchen", owner).body()) {
+            if (t.get("number").asInt() == placed.at("/number").asInt()) {
+                line = t.at("/lines/0/id").asText();
+            }
+        }
+        String reject = "/kitchen/lines/" + line + "/reject";
+        assertThat(post(reject, owner, Map.of("reason", "finished", "substituteItemId", dishes.get(1).get("id").asText())).status()).isEqualTo(400);
+        assertThat(post(reject, owner, Map.of("reason", "finished", "substituteItemId", dishes.get(2).get("id").asText())).status()).isEqualTo(200);
     }
 
     @Test
@@ -197,7 +277,8 @@ class RefillShopTest extends IntegrationTest {
         assertThat(item(owner, "Sausages").get("unit").asText()).isEqualTo("L");
         Res carcass = post("/carcasses", owner, Map.of("kind", "Beef", "weightKg", 100, "cost", 40000));
         assertThat(carcass.status()).as(carcass.body().toString()).isEqualTo(200);
-        assertThat(post("/carcasses/" + carcass.at("/id").asText() + "/cut", owner, Map.of("cuts", List.of(Map.of("itemId", mince, "kg", 10)),
-                "wasteKg", 0)).status()).isEqualTo(400);
+        Res cut = post("/carcasses/" + carcass.at("/id").asText() + "/cut", owner, Map.of("cuts", List.of(Map.of("itemId", mince, "kg", 10)), "wasteKg", 0));
+        assertThat(cut.status()).isEqualTo(400);
+        assertThat(cut.at("/message").asText()).contains("not sold by the kg");
     }
 }

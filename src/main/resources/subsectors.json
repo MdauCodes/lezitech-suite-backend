@@ -2671,19 +2671,22 @@
                 "name": "20L water refill",
                 "price": 50,
                 "cost": 15,
-                "kind": "SERVICE"
+                "kind": "PRODUCT",
+                "track": false
               },
               {
                 "name": "10L water refill",
                 "price": 30,
                 "cost": 8,
-                "kind": "SERVICE"
+                "kind": "PRODUCT",
+                "track": false
               },
               {
                 "name": "5L water refill",
                 "price": 20,
                 "cost": 4,
-                "kind": "SERVICE"
+                "kind": "PRODUCT",
+                "track": false
               },
               {
                 "name": "New 20L bottle with water",
