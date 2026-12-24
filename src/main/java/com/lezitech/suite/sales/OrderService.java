@@ -21,6 +21,9 @@ import java.util.UUID;
 @Transactional
 public class OrderService {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.empties.Empties empties;
+
     private static final BigDecimal HUNDRED = new BigDecimal("100");
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -887,6 +890,7 @@ public class OrderService {
             loyalty.earn(orderId);
         }
         db.exec("UPDATE appointments SET status = 'DONE' WHERE order_id = :id", "id", orderId);
+        empties.closed(orderId);
         etims.queue(orderId, "SALE");
     }
 
@@ -914,6 +918,7 @@ public class OrderService {
             // A deposit was taken on this open bill: give it back the way it came in.
             payBack(o, reason, null);
         }
+        empties.cancelled(orderId);
         boolean wentToKitchen = Boolean.TRUE.equals(db.value(
                 "SELECT exists(SELECT 1 FROM order_lines WHERE order_id = :id AND kitchen_status <> 'PENDING')", Boolean.class, "id", orderId));
         boolean printed = o.get("billPrintedAt") != null;
@@ -951,6 +956,7 @@ public class OrderService {
         }
         recipes.useForOrder(orderId, loc, 1, "VOID", "Refund #" + o.get("number"));
         loyalty.refunded(orderId);
+        empties.refunded(orderId);
         db.exec("""
                 UPDATE orders SET status = 'REFUNDED', refunded_at = now(), refunded_by = :u,
                        note = concat_ws(' · ', note, :reason) WHERE id = :id""", "id", orderId, "reason", "Refunded: " + reason);
@@ -1042,6 +1048,7 @@ public class OrderService {
         db.exec("UPDATE orders SET offline = true, created_at = :at, closed_at = CASE WHEN closed_at IS NULL THEN NULL ELSE cast(:at AS timestamptz) END WHERE id = :id",
                 "id", orderId, "at", ts);
         db.exec("UPDATE payments SET created_at = :at WHERE order_id = :id", "id", orderId, "at", ts);
+        empties.markOffline(orderId, at);
     }
 
     public Map<String, Object> detail(UUID orderId) {
@@ -1057,6 +1064,9 @@ public class OrderService {
                 FROM order_lines l LEFT JOIN users s ON s.id = l.staff_id AND s.tenant_id = :t
                 WHERE l.order_id = :id ORDER BY l.course, l.created_at""", "id", orderId));
         o.put("payments", db.list("SELECT * FROM payments WHERE order_id = :id ORDER BY created_at", "id", orderId));
+        // Deposits are not payments: shown beside the sale, never counted in it.
+        o.put("depositHeld", empties.depositHeld(orderId));
+        o.put("deposits", db.list("SELECT kind, amount, method, reference, created_at FROM container_deposits WHERE order_id = :id ORDER BY created_at", "id", orderId));
         o.put("needsAgeCheck", "OPEN".equals(o.get("status")) && needsAgeCheck(orderId));
         return o;
     }

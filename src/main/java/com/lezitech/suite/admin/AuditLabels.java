@@ -87,6 +87,8 @@ public final class AuditLabels {
         b("REFUND", "Refund");
         b("ITEM_PRICE_EDIT", "Item price edited");
         b("STOCK_COUNT", "Stock count difference");
+        b("EMPTIES_SHORT", "Empties missing on a count");
+        b("EMPTIES_LOST", "Customer lost a cylinder or bottle");
         b("CASH_SHORT", "Cash short at close");
         b("CASH_OVER", "Cash over at close");
         b("TILL_CHECKED", "Till checked and locked");

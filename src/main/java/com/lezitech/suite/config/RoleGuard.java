@@ -68,6 +68,11 @@ public class RoleGuard implements WebMvcConfigurer, HandlerInterceptor {
             rule(WRITES, "/api/bottle-counts/pick", "pick which drinks to count", "MANAGER", "STOREKEEPER"),
             rule(READS, "/api/bottle-counts/history", "see past bottle counts", "MANAGER", "ACCOUNTANT"),
             rule(ANY, "/api/bottle-counts(/.*)?", "count the bottles", "MANAGER", "CASHIER", "WAITER", "SALES", "STYLIST", "RECEPTION", "ACCOUNTANT", "STOREKEEPER"),
+            // Empties and loans: cashiers sell, lend and take back; managers and owners count, correct and write off.
+            rule(WRITES, "/api/empties/(types(/.*)?|link|setup|count|opening|lost)", "correct counts or write off containers", "MANAGER"),
+            rule(WRITES, "/api/empties/supplier", "swap with the supplier", "MANAGER", "STOREKEEPER"),
+            rule(WRITES, "/api/empties(/.*)?", "take containers or deposits back", "MANAGER", "CASHIER", "WAITER", "SALES", "RECEPTION"),
+            rule(READS, "/api/empties(/.*)?", "see empties and loans", "MANAGER", "CASHIER", "WAITER", "SALES", "RECEPTION", "ACCOUNTANT", "STOREKEEPER"),
             rule(READS, "/api/carcasses(/.*)?", "see carcasses", "MANAGER", "ACCOUNTANT", "STOREKEEPER"),
             rule(WRITES, "/api/carcasses(/.*)?", "receive or cut up carcasses", "MANAGER", "STOREKEEPER"),
             rule(ANY, "/api/(stock|purchases)(/.*)?", "see or change stock and buying", "MANAGER", "ACCOUNTANT", "STOREKEEPER"),

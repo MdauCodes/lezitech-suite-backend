@@ -29,6 +29,9 @@ public class OrderController {
     @org.springframework.beans.factory.annotation.Autowired
     private com.lezitech.suite.restaurant.KitchenService kitchenEstimates;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.empties.Empties empties;
+
     private final Db db;
     private final OrderService orders;
     private final ApprovalService approvals;
@@ -86,6 +89,8 @@ public class OrderController {
         }
         UUID id = orders.create(b);
         orders.bindKey(b, "sale", id);
+        // Empties: answers wait on the lines until the sale closes; a deposit is recorded in the same transaction.
+        empties.answers(id, b);
         if (b.has("ageConfirm")) {
             // The till already asked "is the customer 18 or older?" (the sale may be saved first for an M-Pesa prompt).
             orders.confirmAge(id, new Body(b.map("ageConfirm")).bool("idChecked", false));
@@ -307,6 +312,7 @@ public class OrderController {
             return orders.detail(id);
         }
         orders.bindKey(b, "pay", id);
+        empties.answers(id, b);
         return orders.pay(id, b);
     }
 

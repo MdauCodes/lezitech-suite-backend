@@ -254,7 +254,15 @@ public class ShiftController {
             }
         }
         s.put("cashIn", cashIn);
-        BigDecimal expectedCash = ((BigDecimal) s.get("openingCash")).add(cash).add(cashInCash).subtract(riderPay).subtract(paidOut);
+        // Cylinder and bottle deposits are the customer's money, not sales, but the cash is in (or out of) this drawer.
+        BigDecimal depositsTaken = db.value("SELECT coalesce(sum(amount), 0) FROM container_deposits WHERE shift_id = :id AND method = 'CASH' AND amount > 0",
+                BigDecimal.class, "id", id);
+        BigDecimal depositsBack = db.value("SELECT coalesce(-sum(amount), 0) FROM container_deposits WHERE shift_id = :id AND method = 'CASH' AND amount < 0",
+                BigDecimal.class, "id", id);
+        s.put("depositsTaken", depositsTaken);
+        s.put("depositsBack", depositsBack);
+        BigDecimal expectedCash = ((BigDecimal) s.get("openingCash")).add(cash).add(cashInCash).subtract(riderPay).subtract(paidOut)
+                .add(depositsTaken).subtract(depositsBack);
         s.put("open", "OPEN".equals(s.get("status")));
         s.put("byMethod", byMethod);
         s.put("expectedCash", expectedCash);

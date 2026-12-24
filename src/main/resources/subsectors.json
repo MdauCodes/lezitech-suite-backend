@@ -2653,7 +2653,8 @@
       "features": {
         "barcode": false,
         "credit": true,
-        "allowNegativeStock": true
+        "allowNegativeStock": true,
+        "empties": true
       },
       "kpis": [
         "sales_today",
@@ -2663,6 +2664,11 @@
       ],
       "seed": {
         "needsOne": "Answer Yes to at least one: water, gas or cooking oil",
+        "containers": [
+          {"name": "20L bottle", "worth": 500, "deposit": 0},
+          {"name": "6kg cylinder", "worth": 3000, "deposit": 0},
+          {"name": "13kg cylinder", "worth": 5000, "deposit": 0}
+        ],
         "categories": [
           {
             "name": "Water",
@@ -2671,6 +2677,8 @@
             "items": [
               {
                 "name": "20L water refill",
+                "container": "20L bottle",
+                "containerMode": "WAIT",
                 "price": 150,
                 "cost": 15,
                 "kind": "PRODUCT",
@@ -2692,6 +2700,8 @@
               },
               {
                 "name": "New 20L bottle with water",
+                "container": "20L bottle",
+                "containerMode": "NEW",
                 "price": 1100,
                 "cost": 800,
                 "stock": 25,
@@ -2707,6 +2717,8 @@
               {
                 "name": "6kg gas refill",
                 "tax": 0,
+                "container": "6kg cylinder",
+                "containerMode": "SWAP",
                 "price": 1500,
                 "cost": 1300,
                 "stock": 30,
@@ -2715,6 +2727,8 @@
               {
                 "name": "13kg gas refill",
                 "tax": 0,
+                "container": "13kg cylinder",
+                "containerMode": "SWAP",
                 "price": 3400,
                 "cost": 3000,
                 "stock": 20,
@@ -2722,6 +2736,8 @@
               },
               {
                 "name": "New 6kg cylinder with gas",
+                "container": "6kg cylinder",
+                "containerMode": "NEW",
                 "price": 4000,
                 "cost": 3400,
                 "stock": 8,

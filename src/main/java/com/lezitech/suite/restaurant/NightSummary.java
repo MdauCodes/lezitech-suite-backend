@@ -57,6 +57,9 @@ public class NightSummary {
     private com.lezitech.suite.bottle.BottleCountController bottleCounts;
 
     @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.empties.Empties empties;
+
+    @org.springframework.beans.factory.annotation.Autowired
     private com.lezitech.suite.attendance.AttendanceService attendance;
 
     public NightSummary(Db db, JdbcTemplate jdbc, ObjectMapper json, Recipes recipes, Mailer mailer, WebPush push) {
@@ -188,12 +191,14 @@ public class NightSummary {
                        coalesce((SELECT sum(amount) FROM payments x WHERE x.shift_id = s.id AND x.method = 'MPESA'), 0) AS mpesa,
                        coalesce((SELECT sum(rider_pay) FROM deliveries d WHERE d.rider_paid_shift = s.id AND d.rider_paid_how IN ('TILL_CASH', 'FROM_COLLECTED')), 0) AS rider_pay,
                        coalesce((SELECT sum(e.amount) FROM expenses e WHERE e.shift_id = s.id), 0) AS paid_out,
-                       coalesce((SELECT sum(c.amount) FROM shift_cash_in c WHERE c.shift_id = s.id AND c.method = 'CASH'), 0) AS cash_in
+                       coalesce((SELECT sum(c.amount) FROM shift_cash_in c WHERE c.shift_id = s.id AND c.method = 'CASH'), 0) AS cash_in,
+                       coalesce((SELECT sum(k.amount) FROM container_deposits k WHERE k.shift_id = s.id AND k.method = 'CASH'), 0) AS deposits
                 FROM shifts s LEFT JOIN users u ON u.id = s.user_id
                 WHERE (s.opened_at >= :from AND s.opened_at < :to) OR (s.closed_at >= :from AND s.closed_at < :to) OR s.status = 'OPEN'
                 ORDER BY s.opened_at""", p)) {
             // Same sum as ShiftController: cash in without a sale (a driver paying for missing goods) is drawer cash too.
-            BigDecimal expected = n(s.get("openingCash")).add(n(s.get("cash"))).add(n(s.get("cashIn"))).subtract(n(s.get("riderPay"))).subtract(n(s.get("paidOut")));
+            BigDecimal expected = n(s.get("openingCash")).add(n(s.get("cash"))).add(n(s.get("cashIn"))).subtract(n(s.get("riderPay"))).subtract(n(s.get("paidOut")))
+                    .add(n(s.get("deposits")));
             s.put("expectedCash", expected);
             s.put("difference", s.get("countedCash") == null ? null : n(s.get("countedCash")).subtract(expected));
             s.put("open", "OPEN".equals(s.get("status")));
@@ -244,6 +249,10 @@ public class NightSummary {
         Map<String, Object> bottles = bottleCounts.nightLine(day);
         if (bottles != null) {
             out.put("bottleCount", bottles);
+        }
+        Map<String, Object> lost = empties.nightLine(day);
+        if (lost != null) {
+            out.put("empties", lost);
         }
         Map<String, Object> staffLine = attendance.nightLine(day);
         if (staffLine != null) {

@@ -103,6 +103,18 @@ public class SeedService {
                         "tax", new BigDecimal(i.path("tax").asText("16")),
                         "station", i.path("station").asText(null), "rx", i.path("rx").asBoolean(false),
                         "options", i.has("options") ? i.get("options").toString() : "[]", "color", c.path("color").asText(null));
+                if (i.has("container")) {
+                    String box = i.get("container").asText();
+                    UUID type = db.value("SELECT id FROM container_types WHERE name = :n", UUID.class, "n", box);
+                    if (type == null) {
+                        JsonNode t = java.util.stream.StreamSupport.stream(seed.path("containers").spliterator(), false)
+                                .filter(x -> box.equals(x.path("name").asText())).findFirst().orElseThrow();
+                        type = db.insert("INSERT INTO container_types (tenant_id, name, worth, deposit) VALUES (:t, :n, :w, :d) RETURNING id",
+                                "n", box, "w", new BigDecimal(t.path("worth").asText("0")), "d", new BigDecimal(t.path("deposit").asText("0")));
+                    }
+                    db.exec("UPDATE items SET container_id = :c, container_mode = :m WHERE id = :id", "id", itemId, "c", type,
+                            "m", i.get("containerMode").asText());
+                }
                 if (counts) {
                     db.exec("UPDATE items SET count_nightly = true WHERE id = :id", "id", itemId);
                 }
