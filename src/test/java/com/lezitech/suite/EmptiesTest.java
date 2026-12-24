@@ -118,38 +118,38 @@ class EmptiesTest extends IntegrationTest {
     @Test
     void aSplitSaleWithACashDepositTouchesOnlyTheTill() {
         shop();
-        // 3 refills: 2 brought an empty, 1 lent with a 2,000 deposit.
-        JsonNode sold = ok(post("/orders", owner, sale(3, 2, 1, 2000, "CASH", 5000)));
+        // 3 refills: 2 brought an empty, 1 lent with a 1,500 deposit.
+        JsonNode sold = ok(post("/orders", owner, sale(3, 2, 1, 1500, "CASH", 5000)));
         assertThat(num(sold.get("total"))).isEqualByComparingTo("4500");
         assertThat(num(sold.get("paid"))).isEqualByComparingTo("4500");
         assertThat(num(sold.get("change"))).isEqualByComparingTo("500");
         assertThat(sold.get("payments")).hasSize(1);
         assertThat(sold.get("lines")).hasSize(1);
-        assertThat(num(sold.get("depositHeld"))).isEqualByComparingTo("2000");
+        assertThat(num(sold.get("depositHeld"))).isEqualByComparingTo("1500");
         JsonNode t = till();
-        assertThat(num(t.get("expectedCash"))).isEqualByComparingTo("7500");
+        assertThat(num(t.get("expectedCash"))).isEqualByComparingTo("7000");
         assertThat(num(t.get("sales"))).isEqualByComparingTo("4500");
-        assertThat(num(t.get("depositsTaken"))).isEqualByComparingTo("2000");
+        assertThat(num(t.get("depositsTaken"))).isEqualByComparingTo("1500");
         assertThat(num(t.get("depositsBack"))).isEqualByComparingTo("0");
         JsonNode jane = person();
         assertThat(jane.get("name").asText()).isEqualTo("Jane Wanjiku");
         assertThat(num(jane.get("qty"))).isEqualByComparingTo("1");
-        assertThat(num(jane.get("depositHeld"))).isEqualByComparingTo("2000");
+        assertThat(num(jane.get("depositHeld"))).isEqualByComparingTo("1500");
         assertThat(jane.get("since").isNull()).isFalse();
         JsonNode night = get("/night/" + get("/night", owner).at("/today").asText(), owner).body();
-        assertThat(num(night.at("/tills/0/expectedCash"))).isEqualByComparingTo("7500");
+        assertThat(num(night.at("/tills/0/expectedCash"))).isEqualByComparingTo("7000");
 
         // The same sale without any empties question gives the same sales, VAT and profit: compare before and after giving it back.
         String before = figures();
         ok(post("/empties/return", owner, Map.of("containerId", type("6kg cylinder"), "customerId", jane.get("customerId").asText(),
-                "qty", 1, "deposit", 2000, "method", "CASH", "key", "r1")));
+                "qty", 1, "deposit", 1500, "method", "CASH", "key", "r1")));
         assertThat(figures()).isEqualTo(before);
         assertThat(num(till().get("expectedCash"))).isEqualByComparingTo("5500");
-        assertThat(num(till().get("depositsBack"))).isEqualByComparingTo("2000");
+        assertThat(num(till().get("depositsBack"))).isEqualByComparingTo("1500");
         assertThat(ok(get("/empties", owner)).at("/people")).isEmpty();
         // A second tap does nothing more; a new press finds nothing to take back.
         ok(post("/empties/return", owner, Map.of("containerId", type("6kg cylinder"), "customerId", jane.get("customerId").asText(),
-                "qty", 1, "deposit", 2000, "method", "CASH", "key", "r1")));
+                "qty", 1, "deposit", 1500, "method", "CASH", "key", "r1")));
         assertThat(post("/empties/return", owner, Map.of("containerId", type("6kg cylinder"), "customerId", jane.get("customerId").asText(),
                 "qty", 1, "key", "r2")).status()).isEqualTo(409);
         assertThat(num(till().get("expectedCash"))).isEqualByComparingTo("5500");
@@ -162,7 +162,7 @@ class EmptiesTest extends IntegrationTest {
         JsonNode plain = get("/reports/profit-loss", owner).body();
         String taxBefore = get("/reports/tax", owner).body().get("totals").toString();
         shop();
-        ok(post("/orders", owner, sale(1, 0, 1, 2000, "CASH", 1500)));
+        ok(post("/orders", owner, sale(1, 0, 1, 1500, "CASH", 1500)));
         JsonNode with = get("/reports/profit-loss", owner).body();
         assertThat(with.toString()).isEqualTo(plain.toString());
         assertThat(get("/reports/tax", owner).body().get("totals").toString()).isEqualTo(taxBefore);
@@ -225,13 +225,13 @@ class EmptiesTest extends IntegrationTest {
         shop();
         String six = type("6kg cylinder");
         ok(post("/empties/count", owner, Map.of("containerId", six, "empties", 10)));
-        JsonNode a = ok(post("/orders", owner, sale(2, 1, 1, 2000, "CASH", 3000)));
+        JsonNode a = ok(post("/orders", owner, sale(2, 1, 1, 1500, "CASH", 3000)));
         assertThat(num(typeRow("6kg cylinder").get("empty"))).isEqualByComparingTo("11");
         ok(post("/orders/" + a.get("id").asText() + "/refund", owner, Map.of("reason", "Wrong size")));
         assertThat(num(typeRow("6kg cylinder").get("empty"))).isEqualByComparingTo("10");
         assertThat(num(typeRow("6kg cylinder").get("withCustomers"))).isZero();
         // Offered, not taken: still held until the cashier gives it back.
-        assertThat(num(ok(get("/orders/" + a.get("id").asText(), owner)).get("depositHeld"))).isEqualByComparingTo("2000");
+        assertThat(num(ok(get("/orders/" + a.get("id").asText(), owner)).get("depositHeld"))).isEqualByComparingTo("1500");
         ok(post("/empties/deposits/back", owner, Map.of("orderId", a.get("id").asText(), "method", "CASH")));
         assertThat(post("/empties/deposits/back", owner, Map.of("orderId", a.get("id").asText(), "method", "CASH")).status()).isEqualTo(409);
         assertThat(num(till().get("expectedCash"))).isEqualByComparingTo("1000");
@@ -254,10 +254,175 @@ class EmptiesTest extends IntegrationTest {
         assertThat(typeRow("6kg cylinder").get("empty").isNull()).isTrue();
     }
 
+    // ---------------- the law and the owner's rules ----------------
+
+    private Res lend(String who, int deposit, Map<String, Object> extra) {
+        Map<String, Object> body = sale(1, 0, 1, deposit, "CASH", 1500);
+        body.putAll(extra);
+        return post("/orders", who, body);
+    }
+
+    @Test
+    void cylinderDepositsStayWithinTheLegalLimit() {
+        shop();
+        String six = type("6kg cylinder");
+        assertThat(num(typeRow("6kg cylinder").get("deposit"))).isEqualByComparingTo("1500");
+        assertThat(num(typeRow("13kg cylinder").get("deposit"))).isEqualByComparingTo("2000");
+        assertThat(num(typeRow("6kg cylinder").get("maxDeposit"))).isEqualByComparingTo("1500");
+        assertThat(typeRow("20L bottle").get("maxDeposit").isNull()).isTrue();
+        String say = "The most a 6kg cylinder deposit can be is KES 1,500 (EPRA rule)";
+        Res refused = lend(owner, 1501, Map.of());
+        assertThat(refused.status()).isEqualTo(400);
+        assertThat(refused.body().toString()).contains(say);
+        assertThat(num(till().get("depositsTaken"))).isZero();
+        assertThat(ok(get("/empties", owner)).at("/people")).isEmpty();
+        assertThat(call("PUT", "/empties/types/" + six, owner, Map.of("kind", "CYLINDER", "size", 6, "deposit", 1600)).body().toString()).contains(say);
+        assertThat(num(ok(post("/empties/types", owner, Map.of("kind", "CYLINDER", "size", 50, "deposit", 9000))).get("id") == null ? null : typeRow("50kg cylinder").get("deposit")))
+                .isEqualByComparingTo("9000");
+        // Rung up without internet: the money is already taken, so it is kept and noted.
+        ok(lend(owner, 1800, Map.of("offlineAt", java.time.Instant.now().minusSeconds(60).toString())));
+        assertThat(num(till().get("depositsTaken"))).isEqualByComparingTo("1800");
+        assertThat(get("/activity", owner).body().toString()).contains("EMPTIES_OVER_LIMIT");
+    }
+
+    @Test
+    void serialNumbersAreKeptAndADifferentOneWarnsOnly() {
+        shop();
+        String refill = id("6kg gas refill");
+        String six = type("6kg cylinder");
+        JsonNode sold = ok(post("/orders", owner, Map.of("lines", line(refill, 1), "payments", List.of(Map.of("method", "CASH", "amount", 1500)),
+                "empties", Map.of("customer", JANE, "lines", List.of(Map.of("itemId", refill, "lent", 1, "serial", " kg-001 "))))));
+        assertThat(sold.at("/lines/0/emptiesSerial").asText()).isEqualTo("KG-001");
+        assertThat(person().at("/serials/0").asText()).isEqualTo("KG-001");
+        JsonNode back = ok(post("/empties/return", owner, Map.of("containerId", six, "customerId", person().get("customerId").asText(),
+                "qty", 1, "serial", "KG-999", "returnedBy", "Her son Brian")));
+        assertThat(back.get("warning").asText()).contains("KG-001");
+        assertThat(ok(get("/empties", owner)).at("/people")).isEmpty();
+        assertThat(text("SELECT returned_by || ' ' || serial FROM container_moves WHERE reason = 'RETURNED' AND place = 'EMPTY'")).isEqualTo("Her son Brian KG-999");
+    }
+
+    @Test
+    void anotherBrandIsNotTakenBackUntilTheShopSaysTheOwnersAgreed() {
+        shop();
+        String kgas = add("CYLINDER", 13, "K-Gas");
+        String pro = add("CYLINDER", 13, "ProGas");
+        ok(post("/empties/link", owner, Map.of("itemId", id("13kg gas refill"), "containerId", kgas, "mode", "SWAP")));
+        assertThat(ok(get("/empties", owner)).at("/otherBrands").asBoolean()).isFalse();
+        // The sale is saved and noted, never refused.
+        sellWithEmpties(1, List.of(Map.of("containerId", pro, "qty", 1)));
+        assertThat(get("/activity", owner).body().toString()).contains("EMPTIES_OTHER_BRAND");
+        String refill = id("13kg gas refill");
+        ok(post("/orders", owner, Map.of("lines", line(refill, 1), "payments", List.of(Map.of("method", "CASH", "amount", 3400)),
+                "empties", Map.of("customer", JANE, "lines", List.of(Map.of("itemId", refill, "lent", 1))))));
+        Map<String, Object> back = Map.of("containerId", kgas, "customerId", person().get("customerId").asText(), "qty", 1, "broughtAs", pro);
+        assertThat(post("/empties/return", owner, back).status()).isEqualTo(400);
+        ok(call("PUT", "/settings", owner, Map.of("name", "Refills", "settings", Map.of("features", Map.of("empties", true, "otherBrandEmpties", true)))));
+        ok(post("/empties/return", owner, back));
+    }
+
+    @Test
+    void noPriceNeverMeansFree() {
+        shop();
+        String free = ok(post("/items", owner, Map.of("name", "Jerrycan water refill 1.5L", "price", 0, "trackStock", false))).get("id").asText();
+        Res r = post("/orders", owner, Map.of("lines", List.of(Map.of("itemId", free, "qty", 1), Map.of("itemId", id("6kg gas refill"), "qty", 1)),
+                "payments", List.of(Map.of("method", "CASH", "amount", 1500))));
+        assertThat(r.status()).isEqualTo(400);
+        assertThat(r.body().toString()).contains("has no price yet");
+    }
+
+    @Test
+    void theCountCoversEmptiesAndWhatEachCustomerHas() {
+        shop();
+        String six = type("6kg cylinder");
+        ok(post("/orders", owner, sale(2, 0, 2, 0, "CASH", 3000)));
+        String jane = person().get("customerId").asText();
+        ok(post("/empties/count", owner, Map.of("containerId", six, "empties", 3, "people", List.of(Map.of("customerId", jane, "qty", 1)))));
+        assertThat(num(typeRow("6kg cylinder").get("empty"))).isEqualByComparingTo("3");
+        assertThat(num(typeRow("6kg cylinder").get("withCustomers"))).isEqualByComparingTo("1");
+        assertThat(num(person().get("qty"))).isEqualByComparingTo("1");
+        assertThat(get("/activity", owner).body().toString()).contains("EMPTIES_CORRECTED");
+    }
+
+    @Test
+    void anMpesaDepositIsInTheExpectedMpesaBothWays() {
+        shop();
+        String six = type("6kg cylinder");
+        ok(post("/orders", owner, sale(1, 0, 1, 1500, "MPESA", 1500)));
+        assertThat(num(till().get("expectedMpesa"))).isEqualByComparingTo("1500");
+        assertThat(num(till().get("mpesaDepositsTaken"))).isEqualByComparingTo("1500");
+        assertThat(num(till().get("expectedCash"))).isEqualByComparingTo("2500");
+        ok(post("/empties/return", owner, Map.of("containerId", six, "customerId", person().get("customerId").asText(), "qty", 1, "method", "MPESA")));
+        assertThat(num(till().get("expectedMpesa"))).isZero();
+        assertThat(num(till().get("mpesaDepositsBack"))).isEqualByComparingTo("1500");
+    }
+
+    @Test
+    void aDepositTypedOnASavedBillIsKeptUntilItIsPaid() {
+        shop();
+        Map<String, Object> body = sale(1, 0, 1, 1500, "CASH", 0);
+        body.remove("payments");
+        JsonNode held = ok(post("/orders", owner, body));
+        assertThat(num(held.at("/lines/0/emptiesDeposit"))).isEqualByComparingTo("1500");
+        assertThat(num(till().get("depositsTaken"))).isZero();
+        ok(post("/orders/" + held.get("id").asText() + "/pay", owner, Map.of("payments", List.of(Map.of("method", "CASH", "amount", 1500)))));
+        assertThat(num(till().get("depositsTaken"))).isEqualByComparingTo("1500");
+    }
+
+    @Test
+    void aRefundAfterALossDoesNotTakeAnEmptyAway() {
+        shop();
+        String six = type("6kg cylinder");
+        ok(post("/empties/count", owner, Map.of("containerId", six, "empties", 4)));
+        String sale = ok(post("/orders", owner, sale(1, 0, 1, 1500, "CASH", 1500))).get("id").asText();
+        ok(post("/empties/lost", owner, Map.of("containerId", six, "customerId", person().get("customerId").asText(), "qty", 1, "how", "KEEP")));
+        ok(post("/orders/" + sale + "/refund", owner, Map.of("reason", "Leak")));
+        assertThat(num(typeRow("6kg cylinder").get("empty"))).isEqualByComparingTo("4");
+    }
+
+    @Test
+    void countsArePerBranchAndAReturnAtAnotherBranchSaysBoth() {
+        shop();
+        String six = type("6kg cylinder");
+        String main = get("/branches", owner).at("/branches/0/id").asText();
+        String west = ok(post("/branches", owner, Map.of("name", "Westlands"))).get("id").asText();
+        String cashier = staff(owner, "CASHIER");
+        String userId = get("/auth/me", cashier).at("/user/id").asText();
+        ok(post("/branches/assign", owner, Map.of("userId", userId, "locationId", west)));
+        ok(post("/shifts/open", cashier, Map.of("openingCash", 5000)));
+        ok(post("/empties/count", owner, Map.of("containerId", six, "empties", 2, "locationId", main)));
+        ok(post("/orders", owner, sale(1, 0, 1, 1500, "CASH", 1500)));
+        ok(post("/empties/return", cashier, Map.of("containerId", six, "customerId", person().get("customerId").asText(), "qty", 1)));
+        assertThat(text("SELECT f.name || ' to ' || l.name FROM container_moves m JOIN locations f ON f.id = m.from_location_id "
+                + "JOIN locations l ON l.id = m.location_id WHERE m.place = 'EMPTY' AND m.reason = 'RETURNED'")).endsWith(" to Westlands");
+        for (JsonNode t : ok(get("/empties", cashier)).at("/types")) {
+            if (t.get("name").asText().equals("6kg cylinder")) {
+                assertThat(t.get("empty").isNull()).isTrue(); // Westlands has not counted
+            }
+        }
+        assertThat(num(typeRow("6kg cylinder").get("empty"))).isEqualByComparingTo("3");
+        assertThat(num(typeRow("6kg cylinder").get("withCustomers"))).isZero();
+    }
+
+    @Test
+    void onlyTheOwnerManagerAndCashierSeePhoneNumbers() {
+        shop();
+        ok(post("/orders", owner, sale(1, 0, 1, 0, "CASH", 1500)));
+        assertThat(person().get("phone").asText()).isNotBlank();
+        assertThat(ok(get("/empties", staff(owner, "STOREKEEPER"))).at("/people/0/phone").isNull()).isTrue();
+    }
+
+    private String text(String sql) {
+        String tenant = ok(get("/auth/me", owner)).at("/tenant/id").asText();
+        return new org.springframework.transaction.support.TransactionTemplate(txm).execute(st -> {
+            jdbc.queryForObject("SELECT set_config('app.tenant', ?, true)", String.class, tenant);
+            return jdbc.queryForObject(sql, String.class);
+        });
+    }
+
     @Test
     void aCancelledUnpaidBillGivesItsDepositBack() {
         shop();
-        Map<String, Object> body = sale(1, 0, 1, 2000, "CASH", 0);
+        Map<String, Object> body = sale(1, 0, 1, 1500, "CASH", 0);
         body.remove("payments");
         String held = ok(post("/orders", owner, body)).get("id").asText();
         ok(post("/orders/" + held + "/void", owner, Map.of("reason", "M-Pesa prompt not used")));
@@ -269,15 +434,15 @@ class EmptiesTest extends IntegrationTest {
     void lostContainersKeepTheDepositOrAreSoldAndTheMissingOnesAreLogged() {
         shop();
         String six = type("6kg cylinder");
-        ok(post("/orders", owner, sale(2, 0, 2, 2000, "CASH", 3000)));
+        ok(post("/orders", owner, sale(2, 0, 2, 1500, "CASH", 3000)));
         String jane = person().get("customerId").asText();
         ok(post("/empties/lost", owner, Map.of("containerId", six, "customerId", jane, "qty", 1, "how", "KEEP", "key", "l1")));
-        assertThat(num(person().get("depositHeld"))).isEqualByComparingTo("1000");
-        assertThat(num(till().get("expectedCash"))).isEqualByComparingTo("6000");
+        assertThat(num(person().get("depositHeld"))).isEqualByComparingTo("750");
+        assertThat(num(till().get("expectedCash"))).isEqualByComparingTo("5500");
         int full = item(owner, "6kg gas refill").get("onHand").asInt();
         ok(post("/empties/lost", owner, Map.of("containerId", six, "customerId", jane, "qty", 1, "how", "SELL", "method", "CASH", "key", "l2")));
-        // Paid 3,000 for it and had the other 1,000 of deposit back; no full cylinder leaves stock.
-        assertThat(num(till().get("expectedCash"))).isEqualByComparingTo("8000");
+        // Paid 3,000 for it and had the other 750 of deposit back; no full cylinder leaves stock.
+        assertThat(num(till().get("expectedCash"))).isEqualByComparingTo("7750");
         assertThat(item(owner, "6kg gas refill").get("onHand").asInt()).isEqualTo(full);
         assertThat(ok(get("/empties", owner)).at("/people")).isEmpty();
         assertThat(get("/activity", owner).body().toString()).contains("EMPTIES_LOST");
@@ -338,6 +503,55 @@ class EmptiesTest extends IntegrationTest {
         for (String table : List.of("container_types", "container_moves", "container_deposits")) {
             assertThat(jdbc.queryForObject("SELECT count(*) FROM " + table, Long.class)).as(table).isZero();
         }
+    }
+
+    // ---------------- review: deposits are booked once, never paid out twice, never without the container ----------------
+
+    @Test
+    void aSaleHeldForAPromptAndThenPaidAgainBooksOneDeposit() {
+        shop();
+        String cashier = staff(owner, "CASHIER");
+        String till = ok(post("/shifts/open", cashier, Map.of("openingCash", 0))).get("id").asText();
+        Map<String, Object> held = sale(1, 0, 1, 1500, "CASH", 0);
+        held.remove("payments");
+        String first = ok(post("/orders", cashier, held)).get("id").asText();
+        assertThat(post("/orders/" + first + "/void", cashier, Map.of("reason", "M-Pesa prompt not used")).status()).isEqualTo(403);
+        ok(post("/orders", cashier, sale(1, 0, 1, 1500, "CASH", 1500)));
+        assertThat(num(ok(get("/shifts/" + till, owner)).get("depositsTaken"))).isEqualByComparingTo("1500");
+        // The held one books its own only if it is ever paid, and only once.
+        ok(post("/orders/" + first + "/pay", cashier, sale(1, 0, 1, 1500, "CASH", 1500)));
+        assertThat(num(ok(get("/shifts/" + till, owner)).get("depositsTaken"))).isEqualByComparingTo("3000");
+    }
+
+    @Test
+    void aReturnedDepositIsNotPaidAgainWhenTheSaleIsRefunded() {
+        shop();
+        String six = type("6kg cylinder");
+        String a = ok(post("/orders", owner, sale(1, 0, 1, 1500, "CASH", 1500))).get("id").asText();
+        ok(post("/orders", owner, sale(1, 0, 1, 1500, "CASH", 1500)));
+        String jane = person().get("customerId").asText();
+        ok(post("/empties/return", owner, Map.of("containerId", six, "customerId", jane, "qty", 1, "deposit", 1500)));
+        ok(post("/orders/" + a + "/refund", owner, Map.of("reason", "Leak")));
+        assertThat(post("/empties/deposits/back", owner, Map.of("orderId", a, "method", "CASH")).status()).isEqualTo(409);
+        assertThat(num(till().get("depositsBack"))).isEqualByComparingTo("1500");
+        assertThat(num(person().get("depositHeld"))).isEqualByComparingTo("1500");
+    }
+
+    @Test
+    void aDepositGoesBackOnlyWithItsContainerOrWithAManagerAndAReason() {
+        shop();
+        String cashier = staff(owner, "CASHIER");
+        ok(post("/shifts/open", cashier, Map.of("openingCash", 5000)));
+        String six = type("6kg cylinder");
+        String sale = ok(post("/orders", cashier, sale(2, 0, 2, 3000, "CASH", 3000))).get("id").asText();
+        String jane = person().get("customerId").asText();
+        Map<String, Object> loose = Map.of("containerId", six, "customerId", jane, "amount", 100, "method", "CASH");
+        assertThat(post("/empties/deposits/back", cashier, loose).status()).isIn(400, 403);
+        assertThat(post("/empties/deposits/back", cashier, Map.of("orderId", sale, "method", "CASH")).status()).isEqualTo(400);
+        assertThat(post("/empties/return", cashier, Map.of("containerId", six, "customerId", jane, "qty", 1, "deposit", 3000)).status()).isEqualTo(400);
+        ok(post("/empties/return", cashier, Map.of("containerId", six, "customerId", jane, "qty", 1, "deposit", 1500)));
+        assertThat(num(person().get("depositHeld"))).isEqualByComparingTo("1500");
+        assertThat(get("/activity", owner).body().toString()).contains("EMPTIES_DEPOSIT_BACK").contains("Jane Wanjiku");
     }
 
     @Test

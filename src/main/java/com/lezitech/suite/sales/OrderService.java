@@ -286,6 +286,11 @@ public class OrderService {
                 optionsTotal = optionsTotal.add(new Body(o).num("price", BigDecimal.ZERO));
             }
             BigDecimal unit = price.add(optionsTotal);
+            // No price must never mean free. A sale rung up without internet has already happened and is kept.
+            if (!trusted && item != null && unit.signum() == 0 && ((BigDecimal) item.get("price")).signum() == 0
+                    && !(approvalSource != null && approvalSource.has("offlineAt")) && empties.enabled()) {
+                throw ApiException.bad(name + " has no price yet. Type its price under Products, then sell it.");
+            }
             if (amount != null) {
                 qty = ByWeight.quantityFor(amount, unit, name, measure);
                 BigDecimal min = (BigDecimal) item.get("wholesaleMinQty");

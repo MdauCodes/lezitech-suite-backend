@@ -2,11 +2,13 @@ package com.lezitech.suite.empties;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.lezitech.suite.activity.ActivityLog;
 import com.lezitech.suite.common.ApiException;
 import com.lezitech.suite.common.Body;
 import com.lezitech.suite.common.Db;
 import com.lezitech.suite.sales.TillRules;
 import com.lezitech.suite.sector.SectorCatalog;
+import com.lezitech.suite.stock.StockService;
 import com.lezitech.suite.tenant.TenantContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -38,8 +40,20 @@ public class Empties {
     private final ObjectMapper json;
     private final SectorCatalog sectors;
     private final TillRules tills;
+    private final ActivityLog activity;
+    private final StockService stock;
 
-    public Empties(Db db, JdbcTemplate jdbc, ObjectMapper json, SectorCatalog sectors, TillRules tills) {
+    /**
+     * The most a gas cylinder's deposit may be, by size in kg (Legal Notice 189 of 2025, Sixth Schedule), and what a
+     * new size starts with. The one place this table is kept; the web app is told each container's limit.
+     */
+    private static final Map<String, BigDecimal> CYLINDER_DEPOSIT_LIMITS = Map.of(
+            "0.5", new BigDecimal("200"), "1", new BigDecimal("400"), "3", new BigDecimal("900"),
+            "6", new BigDecimal("1500"), "13", new BigDecimal("2000"));
+
+    public Empties(Db db, JdbcTemplate jdbc, ObjectMapper json, SectorCatalog sectors, TillRules tills, ActivityLog activity, StockService stock) {
+        this.activity = activity;
+        this.stock = stock;
         this.db = db;
         this.jdbc = jdbc;
         this.json = json;
@@ -61,14 +75,42 @@ public class Empties {
         return sectors.get((String) t.get("sector"), (String) t.get("sub_sector")).path("features").path("empties").asBoolean(false);
     }
 
+    /** Null for sizes, bottles and jerrycans that have no limit. */
+    public static BigDecimal depositLimit(String kind, BigDecimal size, String unit) {
+        return "CYLINDER".equals(kind) && "kg".equals(unit) ? CYLINDER_DEPOSIT_LIMITS.get(size.stripTrailingZeros().toPlainString()) : null;
+    }
+
+    static String overLimit(String size, BigDecimal limit) {
+        return "The most a " + size + " cylinder deposit can be is KES " + String.format("%,d", limit.longValue()) + " (EPRA rule)";
+    }
+
+    /** Off unless the owner says the brand owners have agreed. */
+    public boolean otherBrands() {
+        String s = jdbc.queryForObject("SELECT settings #>> '{features,otherBrandEmpties}' FROM tenants WHERE id = ?", String.class, TenantContext.tenantId());
+        return "true".equals(s);
+    }
+
+    /** Both named a brand and they differ (cylinders only; an unbranded record accepts any). */
+    boolean otherBrand(UUID own, UUID brought) {
+        return db.value("""
+                SELECT count(*) FROM container_types a JOIN container_types b ON a.id = :a AND b.id = :b
+                WHERE a.kind = 'CYLINDER' AND a.brand <> '' AND b.brand <> '' AND lower(a.brand) <> lower(b.brand)""",
+                Long.class, "a", own, "b", brought) > 0;
+    }
+
+    /** Where the caller is working: their branch, else the main place. */
+    UUID here() {
+        return stock.defaultLocation();
+    }
+
     // ---------------- the sale ----------------
 
     /**
      * What the till was told, sent beside a sale or its payment:
-     * {customer:{id | name, phone}, lines:[{itemId, brought, lent}], deposits:[{containerId, amount, method, reference}]}.
+     * {customer:{id | name, phone}, lines:[{itemId, brought, lent, serial}], deposits:[{containerId, amount, method, reference}]}.
      * "brought" is a number (the product's own container) or [{containerId, qty}] when the empties are other brands.
      * Only the same kind and size counts; anything else is left unanswered.
-     * The answers wait on the order lines until the sale closes; a deposit is recorded now, as the money is taken now.
+     * Everything waits on the order lines until the sale is paid or closed; only then is a deposit booked.
      */
     public void answers(UUID orderId, Body sale) {
         if (!(sale.raw("empties") instanceof Map<?, ?>)) {
@@ -79,6 +121,7 @@ public class Empties {
         if (order == null || !"OPEN".equals(order.get("status")) || "QUOTE".equals(order.get("kind"))) {
             return;
         }
+        boolean offline = sale.has("offlineAt");
         UUID customer = customer(e.raw("customer"));
         for (Body a : bodies(e.raw("lines"))) {
             UUID item = uuid(a.raw("itemId"));
@@ -103,6 +146,7 @@ public class Empties {
             }
             // Lending without knowing who to is not a loan anyone can follow up: leave it "not asked".
             BigDecimal lent = customer == null ? BigDecimal.ZERO : count(a.raw("lent"));
+            String serial = serial(a.raw("serial"));
             for (Map<String, Object> l : db.list("""
                     SELECT id, qty * coalesce(pack_size, 1) AS qty, empties_lent FROM order_lines
                     WHERE order_id = :o AND item_id = :i ORDER BY created_at, id""", "o", orderId, "i", item)) {
@@ -117,6 +161,11 @@ public class Empties {
                         took.add(Map.of("id", x.getKey().toString(), "qty", n));
                         x.setValue(x.getValue().subtract(n));
                         room = room.subtract(n);
+                        // The sale is never refused for this: what is in the shop is written down, and noted.
+                        if (!otherBrands() && otherBrand(own, x.getKey())) {
+                            activity.record("EMPTIES_OTHER_BRAND", ActivityLog.NOTICE, "Took another brand's empty cylinder though the shop does not accept them",
+                                    orderId, null, null, null, Map.of("container", x.getKey().toString()));
+                        }
                     }
                 }
                 BigDecimal x = lent.min(room);
@@ -124,59 +173,97 @@ public class Empties {
                 if (took.isEmpty() && x.signum() == 0) {
                     continue;
                 }
-                db.exec("UPDATE order_lines SET empties_brought = cast(:b as jsonb), empties_lent = :x, empties_customer_id = :c WHERE id = :id",
-                        "id", l.get("id"), "b", db.toJson(took), "x", x, "c", x.signum() > 0 ? customer : null);
+                db.exec("""
+                        UPDATE order_lines SET empties_brought = cast(:b as jsonb), empties_lent = :x, empties_customer_id = :c,
+                               empties_serial = :serial WHERE id = :id""",
+                        "id", l.get("id"), "b", db.toJson(took), "x", x, "c", x.signum() > 0 ? customer : null,
+                        "serial", x.signum() > 0 ? serial : null);
             }
         }
-        takeDeposits(orderId, e, customer, sale.has("offlineAt"));
+        holdDeposits(orderId, e, offline, !sale.list("payments").isEmpty());
     }
 
-    private void takeDeposits(UUID orderId, Body e, UUID customer, boolean offline) {
-        List<Body> deposits = bodies(e.raw("deposits"));
-        if (deposits.isEmpty()) {
-            return;
-        }
-        // The same sale sent twice (saved, then paid) takes the deposit once.
-        if (db.value("SELECT count(*) FROM container_deposits WHERE order_id = :o AND kind = 'TAKEN'", Long.class, "o", orderId) > 0) {
-            return;
-        }
-        for (Body d : deposits) {
+    /** A deposit goes on the lent line of its container and waits there for the sale to be paid or closed. */
+    private void holdDeposits(UUID orderId, Body e, boolean offline, boolean paying) {
+        Map<UUID, BigDecimal> wanted = new LinkedHashMap<>();
+        Map<UUID, Body> how = new LinkedHashMap<>();
+        for (Body d : bodies(e.raw("deposits"))) {
             BigDecimal amount = money(d.raw("amount"));
-            if (amount.signum() <= 0) {
+            UUID container = uuid(d.raw("containerId"));
+            if (amount.signum() > 0 && container != null) {
+                wanted.merge(container, amount, BigDecimal::add);
+                how.put(container, d);
+            }
+        }
+        for (Map.Entry<UUID, BigDecimal> w : wanted.entrySet()) {
+            List<Map<String, Object>> lines = db.list("""
+                    SELECT l.id, l.empties_lent, t.kind, t.size, t.unit FROM order_lines l JOIN items i ON i.id = l.item_id
+                    JOIN container_types t ON t.id = i.container_id
+                    WHERE l.order_id = :o AND i.container_id = :c AND l.empties_lent > 0 ORDER BY l.created_at, l.id""",
+                    "o", orderId, "c", w.getKey());
+            if (lines.isEmpty()) {
                 continue;
             }
+            BigDecimal lent = lines.stream().map(l -> (BigDecimal) l.get("emptiesLent")).reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal amount = w.getValue();
+            BigDecimal size = (BigDecimal) lines.get(0).get("size");
+            BigDecimal limit = depositLimit((String) lines.get(0).get("kind"), size, (String) lines.get(0).get("unit"));
+            if (limit != null && amount.compareTo(limit.multiply(lent)) > 0) {
+                String said = overLimit(plain(size) + "kg", limit);
+                if (!offline) {
+                    throw ApiException.bad(said);
+                }
+                // The money is already in the drawer: keep the sale and say so.
+                activity.record("EMPTIES_OVER_LIMIT", ActivityLog.CONCERN, "A sale made without internet took KES " + plain(amount)
+                        + " deposit. " + said, orderId, null, amount, null, Map.of("container", w.getKey().toString()));
+            }
+            Body d = how.get(w.getKey());
             String method = "MPESA".equalsIgnoreCase(String.valueOf(d.raw("method"))) ? "MPESA" : "CASH";
-            // Cash has to land in somebody's till count. A sale rung up offline already happened.
-            if ("CASH".equals(method) && !offline) {
+            // Cash has to land in somebody's till count.
+            if ("CASH".equals(method) && paying && !offline) {
                 tills.requireOpenTill();
             }
-            UUID container = uuid(d.raw("containerId"));
-            if (container != null && db.find("SELECT id FROM container_types WHERE id = :id", "id", container).isEmpty()) {
-                container = null;
-            }
-            String ref = d.raw("reference") == null ? null : String.valueOf(d.raw("reference")).trim();
-            deposit(container, customer, orderId, "TAKEN", amount, method, ref);
+            String ref = d.raw("reference") == null ? null : clip(String.valueOf(d.raw("reference")).trim(), 60);
+            db.exec("""
+                    UPDATE order_lines l SET empties_deposit = NULL, empties_deposit_method = NULL, empties_deposit_ref = NULL
+                    FROM items i WHERE i.id = l.item_id AND l.order_id = :o AND i.container_id = :c""", "o", orderId, "c", w.getKey());
+            db.exec("UPDATE order_lines SET empties_deposit = :a, empties_deposit_method = :m, empties_deposit_ref = :r WHERE id = :id",
+                    "id", lines.get(0).get("id"), "a", amount, "m", method, "r", ref == null || ref.isEmpty() ? null : ref);
         }
     }
 
-    /** One line in the deposit record, in the current person's till if they have one open. */
-    void deposit(UUID container, UUID customer, UUID order, String kind, BigDecimal amount, String method, String reference) {
-        UUID shift = db.value("SELECT id FROM shifts WHERE user_id = :u AND status = 'OPEN' LIMIT 1", UUID.class);
-        db.exec("""
-                INSERT INTO container_deposits (tenant_id, container_id, customer_id, order_id, kind, amount, method, reference,
-                                                shift_id, user_id, user_name)
-                VALUES (:t, :c, :cust, :o, :k, :a, :m, :ref, :shift, :u, :name)""",
-                "c", container, "cust", customer, "o", order, "k", kind, "a", amount, "m", method,
-                "ref", reference == null || reference.isEmpty() ? null : reference.substring(0, Math.min(60, reference.length())),
-                "shift", "KEPT".equals(kind) ? null : shift, "name", who());
+    static String clip(String s, int n) {
+        return s == null || s.length() <= n ? s : s.substring(0, n);
     }
 
-    void move(UUID container, String place, BigDecimal qty, String reason, UUID customer, UUID order, BigDecimal worth, String note) {
+    static String serial(Object o) {
+        String s = o == null ? "" : String.valueOf(o).trim().toUpperCase();
+        return s.isEmpty() ? null : clip(s, 60);
+    }
+
+    /** One line in the deposit record, in the current person's till if they have one open (else the given one). */
+    private void deposit(UUID container, UUID customer, UUID order, UUID orderLine, String kind, BigDecimal amount, String method,
+                         String reference, UUID location, UUID from, String serial, String returnedBy, String reason, UUID otherwiseShift) {
+        UUID shift = db.value("SELECT id FROM shifts WHERE user_id = :u AND status = 'OPEN' LIMIT 1", UUID.class);
         db.exec("""
-                INSERT INTO container_moves (tenant_id, container_id, place, qty, reason, customer_id, order_id, worth, note, user_id, user_name)
-                VALUES (:t, :c, :place, :qty, :reason, :cust, :o, :worth, :note, :u, :name)""",
+                INSERT INTO container_deposits (tenant_id, container_id, customer_id, order_id, order_line_id, kind, amount, method,
+                        reference, location_id, from_location_id, serial, returned_by, reason, shift_id, user_id, user_name)
+                VALUES (:t, :c, :cust, :o, :line, :k, :a, :m, :ref, :loc, :from, :serial, :by, :why, :shift, :u, :name)
+                ON CONFLICT DO NOTHING""",
+                "c", container, "cust", customer, "o", order, "line", orderLine, "k", kind, "a", amount, "m", method, "ref", reference,
+                "loc", location, "from", from, "serial", serial, "by", returnedBy, "why", reason,
+                "shift", "KEPT".equals(kind) ? null : shift != null ? shift : otherwiseShift, "name", who());
+    }
+
+    void move(UUID container, String place, BigDecimal qty, String reason, UUID customer, UUID order, BigDecimal worth, String note,
+              UUID location, UUID from, String serial, String returnedBy) {
+        db.exec("""
+                INSERT INTO container_moves (tenant_id, container_id, place, qty, reason, customer_id, order_id, worth, note,
+                                             location_id, from_location_id, serial, returned_by, user_id, user_name)
+                VALUES (:t, :c, :place, :qty, :reason, :cust, :o, :worth, :note, :loc, :from, :serial, :by, :u, :name)""",
                 "c", container, "place", place, "qty", qty, "reason", reason, "cust", customer, "o", order, "worth", worth,
-                "note", note == null ? null : note.substring(0, Math.min(300, note.length())), "name", who());
+                "note", note == null ? null : clip(note, 300), "loc", location, "from", from, "serial", serial,
+                "by", returnedBy == null ? null : clip(returnedBy, 120), "name", who());
     }
 
     private static String who() {
@@ -184,12 +271,18 @@ public class Empties {
         return c == null ? null : c.name();
     }
 
-    /** The sale is closing (paid or on account): move what was answered, and note the rest as not asked. */
+    /** The sale is closing (paid or on account): move what was answered, note the rest as not asked, book the deposits. */
     public void closed(UUID orderId) {
         boolean on = enabled();
+        Map<String, Object> order = db.one("Order", "SELECT location_id, user_id, shift_id FROM orders WHERE id = :id", "id", orderId);
+        UUID place = order.get("locationId") == null ? stock.defaultLocation() : uuid(order.get("locationId"));
+        // A prompt paid by M-Pesa closes the sale with nobody signed in: the deposit then belongs to the seller's till.
+        UUID sellersShift = db.value("SELECT id FROM shifts WHERE user_id = :w AND status = 'OPEN' LIMIT 1", UUID.class, "w", uuid(order.get("userId")));
+        UUID otherwise = sellersShift != null ? sellersShift : uuid(order.get("shiftId"));
         for (Map<String, Object> l : db.list("""
-                SELECT i.container_id, l.qty * coalesce(l.pack_size, 1) AS qty, l.empties_brought::text AS brought,
-                       l.empties_lent, l.empties_customer_id
+                SELECT l.id, i.container_id, l.qty * coalesce(l.pack_size, 1) AS qty, l.empties_brought::text AS brought,
+                       l.empties_lent, l.empties_customer_id, l.empties_serial, l.empties_deposit, l.empties_deposit_method,
+                       l.empties_deposit_ref
                 FROM order_lines l JOIN items i ON i.id = l.item_id
                 WHERE l.order_id = :o AND i.container_mode = 'SWAP' AND i.container_id IS NOT NULL""", "o", orderId)) {
             boolean answered = l.get("emptiesLent") != null;
@@ -199,21 +292,32 @@ public class Empties {
             UUID container = uuid(l.get("containerId"));
             BigDecimal qty = ((BigDecimal) l.get("qty")).max(BigDecimal.ZERO);
             // The quantity may have been lowered after the question was answered.
-            BigDecimal lent = nz(l.get("emptiesLent")).min(qty);
+            BigDecimal asked = nz(l.get("emptiesLent"));
+            BigDecimal lent = asked.min(qty);
             BigDecimal rest = qty.subtract(lent);
             for (JsonNode x : read((String) l.get("brought"))) {
                 UUID as = uuid(x.path("id").asText());
                 BigDecimal n = x.path("qty").decimalValue().min(rest);
                 if (n.signum() > 0 && as != null && sameSize(container, as)) {
-                    move(as, "EMPTY", n, "SALE_BROUGHT", null, orderId, null, null);
+                    move(as, "EMPTY", n, "SALE_BROUGHT", null, orderId, null, null, place, null, null, null);
                     rest = rest.subtract(n);
                 }
             }
             if (lent.signum() > 0) {
-                move(container, "CUSTOMER", lent, "SALE_LENT", uuid(l.get("emptiesCustomerId")), orderId, null, null);
+                UUID customer = uuid(l.get("emptiesCustomerId"));
+                String serial = (String) l.get("emptiesSerial");
+                move(container, "CUSTOMER", lent, "SALE_LENT", customer, orderId, null, null, place, null, serial, null);
+                BigDecimal amount = nz(l.get("emptiesDeposit"));
+                if (lent.compareTo(asked) < 0) {
+                    amount = amount.multiply(lent).divide(asked, 2, RoundingMode.HALF_UP);
+                }
+                if (amount.signum() > 0) {
+                    deposit(container, customer, orderId, uuid(l.get("id")), "TAKEN", amount, (String) l.get("emptiesDepositMethod"),
+                            (String) l.get("emptiesDepositRef"), place, null, serial, null, null, otherwise);
+                }
             }
             if (rest.signum() > 0) {
-                move(container, "NONE", rest, "NOT_ASKED", null, orderId, null, null);
+                move(container, "NONE", rest, "NOT_ASKED", null, orderId, null, null, place, null, null, null);
             }
         }
     }
@@ -247,41 +351,54 @@ public class Empties {
         return found != null ? found : db.insert("""
                 INSERT INTO container_types (tenant_id, kind, size, unit, brand, name, worth, deposit)
                 VALUES (:t, :k, :s, :u2, :b, :n, :w, :d) RETURNING id""",
-                "k", kind, "s", size, "u2", unit, "b", b, "n", nameOf(kind, size, unit, b), "w", worth, "d", deposit);
+                "k", kind, "s", size, "u2", unit, "b", b, "n", nameOf(kind, size, unit, b), "w", worth,
+                "d", deposit != null ? deposit : depositLimit(kind, size, unit) != null ? depositLimit(kind, size, unit) : BigDecimal.ZERO);
     }
 
     /**
      * A refunded sale: the moves it made are undone. A lent container still out comes off the customer; one already
-     * brought back is in the empties, and goes out of them again.
+     * brought back is in the empties, and goes out of them again; a lost one is neither.
      */
     public void refunded(UUID orderId) {
         for (Map<String, Object> m : db.list("""
-                SELECT container_id, customer_id, reason, sum(qty) AS qty FROM container_moves
-                WHERE order_id = :o AND reason IN ('SALE_BROUGHT', 'SALE_LENT') GROUP BY container_id, customer_id, reason""", "o", orderId)) {
+                SELECT container_id, customer_id, reason, location_id, sum(qty) AS qty, min(created_at) AS at FROM container_moves
+                WHERE order_id = :o AND reason IN ('SALE_BROUGHT', 'SALE_LENT')
+                GROUP BY container_id, customer_id, reason, location_id""", "o", orderId)) {
             UUID container = uuid(m.get("containerId"));
             UUID customer = uuid(m.get("customerId"));
+            UUID place = uuid(m.get("locationId"));
             BigDecimal qty = (BigDecimal) m.get("qty");
             if ("SALE_BROUGHT".equals(m.get("reason"))) {
-                move(container, "EMPTY", qty.negate(), "REVERSED", null, orderId, null, null);
+                move(container, "EMPTY", qty.negate(), "REVERSED", null, orderId, null, null, place, null, null, null);
                 continue;
             }
-            BigDecimal out = customer == null ? qty : held(container, customer).max(BigDecimal.ZERO).min(qty);
-            if (out.signum() > 0) {
-                move(container, "CUSTOMER", out.negate(), "REVERSED", customer, orderId, null, null);
+            if (customer == null) {
+                continue;
             }
-            if (qty.subtract(out).signum() > 0) {
-                move(container, "EMPTY", out.subtract(qty), "REVERSED", null, orderId, null, null);
+            lock(customer);
+            BigDecimal out = held(container, customer).max(BigDecimal.ZERO).min(qty);
+            if (out.signum() > 0) {
+                move(container, "CUSTOMER", out.negate(), "REVERSED", customer, orderId, null, null, place, null, null, null);
+            }
+            BigDecimal back = db.value("""
+                    SELECT coalesce(-sum(r.qty), 0) FROM container_moves r
+                    WHERE r.container_id = :c AND r.customer_id = :cust AND r.place = 'CUSTOMER' AND r.reason = 'RETURNED'
+                      AND r.created_at >= (SELECT min(created_at) FROM container_moves WHERE order_id = :o AND container_id = :c)""",
+                    BigDecimal.class, "c", container, "cust", customer, "o", orderId);
+            BigDecimal remove = qty.subtract(out).min(back.max(BigDecimal.ZERO));
+            if (remove.signum() > 0) {
+                move(container, "EMPTY", remove.negate(), "REVERSED", null, orderId, null, null, place, null, null, null);
             }
         }
     }
 
-    /** A bill cancelled before it was paid: no sale happened, so a deposit taken for it goes straight back. */
+    /** A bill cancelled before it was paid: nothing was booked, and anything that somehow was goes straight back. */
     public void cancelled(UUID orderId) {
         for (Map<String, Object> d : db.list("""
                 SELECT container_id, customer_id, method, sum(amount) AS amount FROM container_deposits
                 WHERE order_id = :o GROUP BY container_id, customer_id, method HAVING sum(amount) > 0""", "o", orderId)) {
-            deposit(uuid(d.get("containerId")), uuid(d.get("customerId")), orderId, "BACK", ((BigDecimal) d.get("amount")).negate(),
-                    (String) d.get("method"), null);
+            giveBack(uuid(d.get("containerId")), uuid(d.get("customerId")), orderId, (BigDecimal) d.get("amount"), "BACK",
+                    (String) d.get("method"), null, here(), null, null, "Sale cancelled");
         }
     }
 
@@ -296,11 +413,108 @@ public class Empties {
         return db.value("SELECT coalesce(sum(amount), 0) FROM container_deposits WHERE order_id = :o", BigDecimal.class, "o", orderId);
     }
 
+    // ---------------- money going back ----------------
+
+    /** The customer's row is held while what they have is checked, so two tills can't pay or take back the same twice. */
+    void lock(UUID customer) {
+        db.one("Customer", "SELECT id FROM customers WHERE id = :id FOR UPDATE", "id", customer);
+    }
+
+    /** What is still held for this customer and container, cash and M-Pesa together. */
+    BigDecimal netDeposit(UUID container, UUID customer) {
+        return db.value("SELECT coalesce(sum(amount), 0) FROM container_deposits WHERE container_id = :c AND customer_id = :cust",
+                BigDecimal.class, "c", container, "cust", customer).max(BigDecimal.ZERO);
+    }
+
+    /**
+     * The only way a deposit leaves: never more than is still held, taken off the sales it came from (oldest first),
+     * and written in the Activity log. {@code order} limits it to one sale. Returns what actually went.
+     */
+    BigDecimal giveBack(UUID container, UUID customer, UUID order, BigDecimal amount, String kind, String method, String reference,
+                        UUID place, String serial, String returnedBy, String reason) {
+        if (customer == null || container == null) {
+            return BigDecimal.ZERO;
+        }
+        lock(customer);
+        BigDecimal left = amount.min(netDeposit(container, customer));
+        BigDecimal went = BigDecimal.ZERO;
+        for (Map<String, Object> r : db.list("""
+                SELECT order_id, sum(amount) AS amount, (array_agg(location_id ORDER BY created_at))[1] AS location_id
+                FROM container_deposits WHERE container_id = :c AND customer_id = :cust
+                  AND (cast(:o as uuid) IS NULL OR order_id = cast(:o as uuid))
+                GROUP BY order_id HAVING sum(amount) > 0 ORDER BY min(created_at)""", "c", container, "cust", customer, "o", order)) {
+            BigDecimal part = left.min((BigDecimal) r.get("amount"));
+            if (part.signum() <= 0) {
+                break;
+            }
+            deposit(container, customer, uuid(r.get("orderId")), null, kind, part.negate(), method, reference, place,
+                    uuid(r.get("locationId")), serial, returnedBy, reason, null);
+            left = left.subtract(part);
+            went = went.add(part);
+        }
+        if (went.signum() > 0 && !"KEPT".equals(kind)) {
+            Map<String, Object> w = db.one("Customer", """
+                    SELECT (SELECT name FROM customers WHERE id = :cust) AS name,
+                           (SELECT name FROM container_types WHERE id = :c) AS container""", "cust", customer, "c", container);
+            activity.record("EMPTIES_DEPOSIT_BACK", reason != null && returnedBy == null ? ActivityLog.CONCERN : ActivityLog.NOTICE,
+                    who() + " gave back a KES " + plain(went) + " deposit (" + method + ") to " + w.get("name") + " for "
+                            + w.get("container") + (serial == null ? "" : ", serial " + serial)
+                            + (returnedBy == null ? "" : ", brought by " + returnedBy) + (reason == null ? "" : ": " + reason),
+                    order, null, went, null, Map.of("container", container.toString(), "customer", customer.toString()));
+        }
+        return went;
+    }
+
     // ---------------- counts ----------------
 
     BigDecimal held(UUID container, UUID customer) {
         return db.value("SELECT coalesce(sum(qty), 0) FROM container_moves WHERE container_id = :c AND customer_id = :cust AND place = 'CUSTOMER'",
                 BigDecimal.class, "c", container, "cust", customer);
+    }
+
+    /** One batch still with a customer. */
+    static final class Out {
+        BigDecimal qty;
+        final String serial;
+        final UUID place;
+        final Object since;
+
+        Out(BigDecimal qty, String serial, UUID place, Object since) {
+            this.qty = qty;
+            this.serial = serial;
+            this.place = place;
+            this.since = since;
+        }
+    }
+
+    /**
+     * What one customer still has of one container, from its CUSTOMER moves in time order: what went back comes off
+     * the batch with the same serial number, else off the oldest.
+     */
+    static List<Out> outstanding(List<Map<String, Object>> moves) {
+        List<Out> out = new ArrayList<>();
+        BigDecimal owedBack = BigDecimal.ZERO;
+        for (Map<String, Object> m : moves) {
+            BigDecimal q = (BigDecimal) m.get("qty");
+            String serial = (String) m.get("serial");
+            if (q.signum() > 0) {
+                out.add(new Out(q, serial, uuid(m.get("locationId")), m.get("createdAt")));
+                continue;
+            }
+            BigDecimal back = q.negate();
+            for (int pass = 0; pass < 2 && back.signum() > 0; pass++) {
+                for (Out o : out) {
+                    if (back.signum() > 0 && o.qty.signum() > 0 && (pass == 1 || (serial != null && serial.equals(o.serial)))) {
+                        BigDecimal n = back.min(o.qty);
+                        o.qty = o.qty.subtract(n);
+                        back = back.subtract(n);
+                    }
+                }
+            }
+            owedBack = owedBack.add(back);
+        }
+        out.removeIf(o -> o.qty.signum() <= 0);
+        return out;
     }
 
     // ---------------- the night summary ----------------

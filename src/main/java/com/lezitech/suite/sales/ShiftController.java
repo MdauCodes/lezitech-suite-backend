@@ -261,15 +261,23 @@ public class ShiftController {
                 BigDecimal.class, "id", id);
         s.put("depositsTaken", depositsTaken);
         s.put("depositsBack", depositsBack);
+        // Deposits sent to, or back from, the shop's M-Pesa: on their own line, both ways.
+        BigDecimal mpesaDepositsTaken = db.value("SELECT coalesce(sum(amount), 0) FROM container_deposits WHERE shift_id = :id AND method = 'MPESA' AND amount > 0",
+                BigDecimal.class, "id", id);
+        BigDecimal mpesaDepositsBack = db.value("SELECT coalesce(-sum(amount), 0) FROM container_deposits WHERE shift_id = :id AND method = 'MPESA' AND amount < 0",
+                BigDecimal.class, "id", id);
+        s.put("mpesaDepositsTaken", mpesaDepositsTaken);
+        s.put("mpesaDepositsBack", mpesaDepositsBack);
+        BigDecimal expectedMpesa = mpesa.add(mpesaDepositsTaken).subtract(mpesaDepositsBack);
         BigDecimal expectedCash = ((BigDecimal) s.get("openingCash")).add(cash).add(cashInCash).subtract(riderPay).subtract(paidOut)
                 .add(depositsTaken).subtract(depositsBack);
         s.put("open", "OPEN".equals(s.get("status")));
         s.put("byMethod", byMethod);
         s.put("expectedCash", expectedCash);
-        s.put("expectedMpesa", mpesa);
+        s.put("expectedMpesa", expectedMpesa);
         s.put("expectedCard", card);
         s.put("cashDifference", diff(s.get("countedCash"), expectedCash));
-        s.put("mpesaDifference", diff(s.get("countedMpesa"), mpesa));
+        s.put("mpesaDifference", diff(s.get("countedMpesa"), expectedMpesa));
         s.put("cardDifference", diff(s.get("countedCard"), card));
         s.put("sales", byMethod.stream().map(m -> (BigDecimal) m.get("amount")).reduce(BigDecimal.ZERO, BigDecimal::add));
         s.put("byCashier", db.list("""

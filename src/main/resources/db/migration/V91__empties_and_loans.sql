@@ -27,6 +27,11 @@ ALTER TABLE items ADD COLUMN container_mode varchar(4) CHECK (container_mode IN 
 ALTER TABLE order_lines ADD COLUMN empties_brought jsonb;
 ALTER TABLE order_lines ADD COLUMN empties_lent numeric(14,3);
 ALTER TABLE order_lines ADD COLUMN empties_customer_id uuid REFERENCES customers(id) ON DELETE SET NULL;
+ALTER TABLE order_lines ADD COLUMN empties_serial varchar(60);
+-- A deposit typed for a lent one waits here; it is booked when the sale is paid or closed, once per line.
+ALTER TABLE order_lines ADD COLUMN empties_deposit numeric(14,2);
+ALTER TABLE order_lines ADD COLUMN empties_deposit_method varchar(5);
+ALTER TABLE order_lines ADD COLUMN empties_deposit_ref varchar(60);
 
 CREATE TABLE container_moves (
     id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -39,6 +44,11 @@ CREATE TABLE container_moves (
     order_id     uuid REFERENCES orders(id) ON DELETE SET NULL,
     worth        numeric(14,2),
     note         varchar(300),
+    -- Counts are per place, as stock is. from_location_id: where it was lent, when it came back somewhere else.
+    location_id      uuid REFERENCES locations(id) ON DELETE SET NULL,
+    from_location_id uuid REFERENCES locations(id) ON DELETE SET NULL,
+    serial       varchar(60),
+    returned_by  varchar(120),
     user_id      uuid,
     user_name    varchar(200),
     created_at   timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -58,11 +68,18 @@ CREATE TABLE container_deposits (
     amount       numeric(14,2) NOT NULL CHECK (amount <> 0),
     method       varchar(5) NOT NULL CHECK (method IN ('CASH', 'MPESA', 'NONE')),
     reference    varchar(60),
+    order_line_id    uuid REFERENCES order_lines(id) ON DELETE SET NULL,
+    location_id      uuid REFERENCES locations(id) ON DELETE SET NULL,
+    from_location_id uuid REFERENCES locations(id) ON DELETE SET NULL,
+    serial       varchar(60),
+    returned_by  varchar(120),
+    reason       varchar(200),
     shift_id     uuid REFERENCES shifts(id) ON DELETE SET NULL,
     user_id      uuid,
     user_name    varchar(200),
     created_at   timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+CREATE UNIQUE INDEX ux_container_deposit_taken ON container_deposits (order_line_id) WHERE kind = 'TAKEN';
 CREATE INDEX ix_container_deposits_shift ON container_deposits (shift_id);
 CREATE INDEX ix_container_deposits_order ON container_deposits (order_id);
 CREATE INDEX ix_container_deposits_customer ON container_deposits (tenant_id, customer_id);

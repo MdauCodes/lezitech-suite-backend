@@ -111,7 +111,9 @@ public class SeedService {
                     JsonNode t = java.util.stream.StreamSupport.stream(seed.path("containers").spliterator(), false)
                             .filter(x -> box.equals(x.path("name").asText())).findFirst().orElseThrow();
                     UUID type = empties.type(t.get("kind").asText(), new BigDecimal(t.get("size").asText()), t.get("unit").asText(), "",
-                            new BigDecimal(t.path("worth").asText("0")), new BigDecimal(t.path("deposit").asText("0")));
+                            new BigDecimal(t.path("worth").asText("0")),
+                            // Cylinders start at the legal deposit limit; the list only says one for the others.
+                            "CYLINDER".equals(t.get("kind").asText()) || !t.has("deposit") ? null : new BigDecimal(t.get("deposit").asText()));
                     db.exec("UPDATE items SET container_id = :c, container_mode = :m WHERE id = :id", "id", itemId, "c", type,
                             "m", i.get("containerMode").asText());
                 }
