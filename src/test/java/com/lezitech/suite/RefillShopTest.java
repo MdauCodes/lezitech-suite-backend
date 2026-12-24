@@ -1,8 +1,12 @@
 package com.lezitech.suite;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.lezitech.suite.etims.EtimsClient;
+import com.lezitech.suite.etims.EtimsService;
+import com.lezitech.suite.etims.StubEtimsClient;
 import com.lezitech.suite.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -19,6 +23,9 @@ class RefillShopTest extends IntegrationTest {
     private static final String OIL = "Cooking oil (salad), loose";
 
     private String owner;
+
+    @Autowired
+    EtimsService etims;
 
     private Res signup(Map<String, Object> answers, boolean samples) {
         String email = "refill-" + UUID.randomUUID().toString().substring(0, 8) + "@test.local";
@@ -174,6 +181,128 @@ class RefillShopTest extends IntegrationTest {
         assertThat(post(reject, owner, Map.of("reason", "finished", "substituteItemId", dishes.get(2).get("id").asText())).status()).isEqualTo(200);
     }
 
+    /** KES 50 at KES 290 a litre: eTIMS gets 50.00 and its tax, and a price that times 0.172 L gives 50.00. */
+    @Test
+    void etimsIsToldWhatWasBilled() {
+        oilShop();
+        assertThat(call("PUT", "/settings", owner, Map.of("settings", Map.of("kraPin", "P051234567X"))).status()).isEqualTo(200);
+        List<EtimsClient.Invoice> sent = new ArrayList<>();
+        StubEtimsClient stub = new StubEtimsClient();
+        etims.useClient(new EtimsClient() {
+            @Override
+            public Signed sign(Invoice invoice) {
+                sent.add(invoice);
+                return stub.sign(invoice);
+            }
+
+            @Override
+            public String name() {
+                return "capture";
+            }
+        });
+        try {
+            Res sale = post("/orders", owner, Map.of("lines", List.of(Map.of("itemId", item(owner, OIL).get("id").asText(), "amount", 50)),
+                    "payments", List.of(Map.of("method", "CASH", "amount", 50))));
+            assertThat(total(sale)).isEqualByComparingTo("50");
+            assertThat(sent).hasSize(1);
+            EtimsClient.Line line = sent.get(0).lines().get(0);
+            assertThat(line.qty()).isEqualByComparingTo("0.172");
+            assertThat(line.unitPrice()).isEqualByComparingTo("290.70");
+            assertThat(line.taxBand()).isEqualTo("B");
+            assertThat(line.total()).isEqualByComparingTo("50.00");
+            assertThat(line.tax()).isEqualByComparingTo("6.90");
+            assertThat(line.qty().multiply(line.unitPrice()).setScale(2, java.math.RoundingMode.HALF_UP)).isEqualByComparingTo(line.total());
+            assertThat(sent.get(0).total()).isEqualByComparingTo("50");
+            assertThat(sent.get(0).tax()).isEqualByComparingTo("6.90");
+        } finally {
+            etims.useClient(stub);
+        }
+    }
+
+    /** The ready-made list: water refills are not counted, loose oil comes in by the litre with the count typed. */
+    @Test
+    void readyListRowsComeInReadyToSell() {
+        Res r = signup(Map.of("water", true, "gas", false, "oil", true), false);
+        owner = token(r.body());
+        post("/shifts/open", owner, Map.of("openingCash", 0));
+        Res in = post("/items/import", owner, Map.of("rows", List.of(
+                Map.of("name", "Drinking water refill 1L", "group", "Drinking water refill", "size", "1L", "kind", "PRODUCT", "price", "10", "uncounted", "yes"),
+                Map.of("name", "Drinking water refill 5L", "group", "Drinking water refill", "size", "5L", "kind", "PRODUCT", "price", "40", "uncounted", "yes"),
+                Map.of("name", "Cooking oil (salad), loose", "kind", "PRODUCT", "unit", "L", "price", "290", "stock", "20", "measured", "yes"),
+                Map.of("name", "Gas refill K-Gas 6kg", "kind", "PRODUCT", "price", "1500", "stock", "4"))));
+        assertThat(in.status()).as(in.body().toString()).isEqualTo(200);
+        assertThat(in.at("/skipped").asInt()).as(in.body().toString()).isZero();
+        JsonNode water = item(owner, "Drinking water refill 5L");
+        assertThat(water.get("trackStock").asBoolean()).isFalse();
+        assertThat(total(sell(Map.of("itemId", water.get("id").asText(), "qty", 1)))).isEqualByComparingTo("40");
+        JsonNode oil = item(owner, OIL);
+        assertThat(oil.get("unit").asText()).isEqualTo("L");
+        assertThat(total(sell(Map.of("itemId", oil.get("id").asText(), "amount", 50)))).isEqualByComparingTo("50");
+        assertThat(onHand("Gas refill K-Gas 6kg")).isEqualByComparingTo("4");
+    }
+
+    @Test
+    void anotherBusinessFollowsTheSameQuestions() {
+        Res first = signup(Map.of("water", true, "gas", true, "oil", false), false);
+        String mine = token(first.body());
+        Map<String, Object> body = new HashMap<>(Map.of("name", "Oil corner", "sector", "retail", "subSector", "gas-water", "withSamples", true,
+                "setupAnswers", Map.of("water", false, "gas", false, "oil", false)));
+        Res none = post("/businesses", mine, body);
+        assertThat(none.status()).as(none.body().toString()).isEqualTo(400);
+        assertThat(none.at("/message").asText()).contains("at least one");
+        body.put("setupAnswers", Map.of("water", false, "gas", false, "oil", true));
+        Res added = post("/businesses", mine, body);
+        assertThat(added.status()).as(added.body().toString()).isEqualTo(200);
+        assertThat(names(token(added.body()), "/categories")).containsExactly("Cooking oil");
+    }
+
+    /** An older till sends only a quantity: litres and counted items are billed as before. */
+    @Test
+    void anOlderTillSendingOnlyAQuantityIsBilledAsBefore() {
+        oilShop();
+        String oil = item(owner, OIL).get("id").asText();
+        Res r = post("/orders", owner, Map.of("lines", List.of(Map.of("itemId", oil, "qty", 0.172),
+                Map.of("itemId", item(owner, "Empty 1L bottle").get("id").asText(), "qty", 3))));
+        assertThat(total(r)).isEqualByComparingTo("110"); // 50 (49.88) and 3 bottles at 20
+        assertThat(sell(Map.of("itemId", oil, "qty", 0)).at("/total").decimalValue()).isEqualByComparingTo("0");
+    }
+
+    /** A discount with cents leaves an amount line in whole shillings, and taking it off gives the amount back. */
+    @Test
+    void aDiscountWithCentsKeepsWholeShillings() {
+        oilShop();
+        price(OIL, 1400);
+        String id = item(owner, OIL).get("id").asText();
+        Res bill = sell(Map.of("itemId", id, "amount", 100, "discount", 0.5));
+        assertThat(total(bill)).isEqualByComparingTo("100"); // 99.50 to whole shillings
+        String path = "/orders/" + bill.at("/id").asText() + "/lines/" + bill.at("/lines/0/id").asText();
+        assertThat(total(call("PATCH", path, owner, Map.of("discount", 0)))).isEqualByComparingTo("100");
+        assertThat(total(call("PATCH", path, owner, Map.of("discount", 10.4)))).isEqualByComparingTo("90");
+        assertThat(total(call("PATCH", path, owner, Map.of("discount", 0)))).isEqualByComparingTo("100");
+    }
+
+    /** One item sold as pieces and later by the litre: two rows in the reports, never one sum. */
+    @Test
+    void reportsNeverAddDifferentUnitsTogether() {
+        oilShop();
+        String id = item(owner, "Empty 1L bottle").get("id").asText();
+        Res pieces = sell(Map.of("itemId", id, "qty", 2));
+        assertThat(total(pay(pieces.at("/id").asText(), 40))).isEqualByComparingTo("40");
+        assertThat(call("PUT", "/items/" + id, owner, Map.of("name", "Empty 1L bottle", "price", 20, "unit", "L", "soldByWeight", true,
+                "trackStock", true)).status()).isEqualTo(200);
+        Res litres = sell(Map.of("itemId", id, "qty", 1));
+        assertThat(total(pay(litres.at("/id").asText(), 20))).isEqualByComparingTo("20");
+        for (JsonNode rows : List.of(get("/reports/sales", owner).body().get("byItem"), get("/reports/dashboard", owner).body().get("topItems"))) {
+            List<String> mine = new ArrayList<>();
+            rows.forEach(x -> {
+                if (x.get("name").asText().equals("Empty 1L bottle")) {
+                    mine.add(x.get("unit").asText("piece") + " " + x.get("qty").decimalValue().stripTrailingZeros().toPlainString());
+                }
+            });
+            assertThat(mine).containsExactlyInAnyOrder("piece 2", "L 1");
+        }
+    }
+
     @Test
     void noAnswerAtAllMeansWaterAndGasAndAllNoIsRefused() {
         Res plain = signup(null, true);
@@ -205,8 +334,13 @@ class RefillShopTest extends IntegrationTest {
         assertThat(post("/orders/" + fifty.at("/id").asText() + "/refund", owner, Map.of("reason", "Spilt")).status()).isEqualTo(200);
         assertThat(onHand(OIL)).isEqualByComparingTo(start);
 
-        // Forged: a quantity or a price that does not go with the amount, cents, nothing, too much.
-        assertThat(sell(Map.of("itemId", id, "amount", 50, "qty", 5)).status()).isEqualTo(400);
+        // A quantity beside the amount is not used: the server works it out and bills the amount.
+        for (Object sent : new Object[]{5, 0, 0.001}) {
+            Res beside = sell(Map.of("itemId", id, "amount", 50, "qty", sent));
+            assertThat(total(beside)).isEqualByComparingTo("50");
+            assertThat(beside.at("/lines/0/qty").decimalValue()).isEqualByComparingTo("0.172");
+        }
+        // Forged: a price of the till's own, cents, nothing, too much.
         assertThat(sell(Map.of("itemId", id, "amount", 50, "unitPrice", 10)).status()).isEqualTo(400);
         assertThat(sell(Map.of("itemId", id, "amount", 50.5)).status()).isEqualTo(400);
         assertThat(sell(Map.of("itemId", id, "amount", 0)).status()).isEqualTo(400);
@@ -251,10 +385,14 @@ class RefillShopTest extends IntegrationTest {
 
         // Sent later from a till that was offline, after the price changed: still the 100 that was paid.
         price(OIL, 1500);
-        Res offline = post("/orders", owner, Map.of("offlineAt", java.time.Instant.now().toString(), "idempotencyKey", UUID.randomUUID().toString(),
-                "lines", List.of(Map.of("itemId", id, "amount", 100)), "payments", List.of(Map.of("method", "CASH", "amount", 100))));
+        Map<String, Object> queued = Map.of("offlineAt", java.time.Instant.now().toString(), "idempotencyKey", UUID.randomUUID().toString(),
+                "lines", List.of(Map.of("itemId", id, "amount", 100, "qty", 0.071)), "payments", List.of(Map.of("method", "CASH", "amount", 100)));
+        Res offline = post("/orders", owner, queued);
         assertThat(total(offline)).isEqualByComparingTo("100");
+        assertThat(offline.at("/status").asText()).isEqualTo("PAID");
         assertThat(offline.at("/lines/0/qty").decimalValue()).isEqualByComparingTo("0.067");
+        // Sent again (the reply was lost): the same sale, not a second one.
+        assertThat(post("/orders", owner, queued).at("/id").asText()).isEqualTo(offline.at("/id").asText());
     }
 
     @Test

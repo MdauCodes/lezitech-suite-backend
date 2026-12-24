@@ -211,10 +211,10 @@ public class NightSummary {
         BigDecimal foodSales = BigDecimal.ZERO;
         BigDecimal foodCost = BigDecimal.ZERO;
         for (Map<String, Object> d : db.list("""
-                SELECT i.id, i.name, i.kind, i.cost, sum(l.qty * coalesce(l.pack_size, 1)) AS qty, sum(l.line_total) AS sales
+                SELECT i.id, i.name, i.kind, i.cost, l.unit_name AS unit, sum(l.qty * coalesce(l.pack_size, 1)) AS qty, sum(l.line_total) AS sales
                 FROM order_lines l JOIN orders o ON o.id = l.order_id JOIN items i ON i.id = l.item_id
                 WHERE o.kind = 'SALE' AND o.status IN ('PAID', 'CREDIT') AND o.closed_at >= :from AND o.closed_at < :to AND l.parent_line_id IS NULL
-                GROUP BY i.id, i.name, i.kind, i.cost ORDER BY sum(l.qty) DESC""", p)) {
+                GROUP BY i.id, i.name, i.kind, i.cost, l.unit_name ORDER BY sum(l.qty) DESC""", p)) {
             UUID id = UUID.fromString(d.get("id").toString());
             BigDecimal each = portionCost(id, n(d.get("cost")), costs);
             BigDecimal cost = each.multiply(n(d.get("qty"))).setScale(2, RoundingMode.HALF_UP);
@@ -326,6 +326,8 @@ public class NightSummary {
                 SELECT i.id, i.name, i.price, i.cost,
                        coalesce((SELECT sum(l.qty) FROM order_lines l JOIN orders o ON o.id = l.order_id
                                  WHERE l.item_id = i.id AND l.parent_line_id IS NULL AND o.status IN ('PAID', 'CREDIT')
+                                   -- Only sales in the unit the dish is sold in today: kilos and portions are never added together.
+                                   AND l.unit_name IS NOT DISTINCT FROM (CASE WHEN i.sold_by_weight THEN i.unit END)
                                    AND o.closed_at >= :from AND o.closed_at < :to), 0) AS qty
                 FROM items i WHERE i.active AND i.kind IN ('MENU', 'COMBO') AND i.price > 0 ORDER BY i.name""", p)) {
             UUID id = UUID.fromString(d.get("id").toString());
@@ -521,7 +523,8 @@ public class NightSummary {
         if (!top.isEmpty()) {
             StringBuilder a = new StringBuilder("<strong>Best sellers</strong><br>");
             for (Map<String, Object> x : top) {
-                a.append(Mailer.esc(String.valueOf(x.get("name")))).append(": ").append(n(x.get("qty")).stripTrailingZeros().toPlainString()).append(" sold, ").append(kes(x.get("sales"))).append("<br>");
+                a.append(Mailer.esc(String.valueOf(x.get("name")))).append(": ").append(n(x.get("qty")).stripTrailingZeros().toPlainString())
+                        .append(x.get("unit") == null ? "" : " " + x.get("unit")).append(" sold, ").append(kes(x.get("sales"))).append("<br>");
             }
             List<Map<String, Object>> slow = (List<Map<String, Object>>) s.get("slowest");
             if (!slow.isEmpty()) {

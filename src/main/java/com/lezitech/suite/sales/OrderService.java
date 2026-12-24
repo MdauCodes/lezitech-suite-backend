@@ -153,7 +153,10 @@ public class OrderService {
         }
         for (Map<String, Object> raw : lines) {
             Body l = new Body(raw);
-            BigDecimal qty = l.num("qty", BigDecimal.ONE);
+            // A measured item bought by amount ("KES 50 of oil"): the amount is what is billed and the quantity is worked
+            // out here from the server's own price. The quantity a till sends beside it is for older servers and is not used.
+            BigDecimal amount = l.num("amount", null);
+            BigDecimal qty = amount != null ? BigDecimal.ONE : l.num("qty", BigDecimal.ONE);
             if (qty.signum() <= 0) {
                 continue;
             }
@@ -166,8 +169,6 @@ public class OrderService {
             // A whole pack (a carton of 24): one line, its own price, and that many pieces off stock.
             BigDecimal packSize = null;
             String measure = null; // "kg" or "L" when sold by measure: the quantity is kilos or litres
-            // A measured item bought by amount ("KES 50 of oil"): the till sends the amount, the quantity is worked out here.
-            BigDecimal amount = l.num("amount", null);
             if (l.has("itemId")) {
                 item = db.one("Item", "SELECT * FROM items WHERE id = :id", "id", l.str("itemId"));
                 name = (String) item.get("name");
@@ -289,10 +290,6 @@ public class OrderService {
                     unit = ((BigDecimal) item.get("wholesalePrice")).add(optionsTotal);
                     qty = ByWeight.quantityFor(amount, unit, name, measure);
                 }
-                // A quantity sent along with the amount must be what that amount buys.
-                if (l.has("qty") && l.num("qty").multiply(unit).subtract(amount).abs().compareTo(unit.multiply(new BigDecimal("0.0005"))) > 0) {
-                    throw ApiException.bad("The amount and the quantity of " + name + " do not agree. Add it again");
-                }
             }
             BigDecimal gross = amount != null ? amount : unit.multiply(qty);
             BigDecimal discount = l.num("discount", BigDecimal.ZERO);
@@ -309,7 +306,7 @@ public class OrderService {
                         "Discount of " + discount.toPlainString() + " on " + name + (underLowest ? ", taking it below its lowest price" : ""),
                         orderId, item == null ? null : UUID.fromString(item.get("id").toString()), discount, by, Map.of("qty", qty));
             }
-            BigDecimal lineTotal = gross.subtract(discount).setScale(measure != null && amount == null ? 0 : 2, RoundingMode.HALF_UP);
+            BigDecimal lineTotal = gross.subtract(discount).setScale(measure != null ? 0 : 2, RoundingMode.HALF_UP);
             if (lineTotal.signum() < 0) {
                 throw ApiException.bad("The discount on " + name + " is bigger than its price");
             }

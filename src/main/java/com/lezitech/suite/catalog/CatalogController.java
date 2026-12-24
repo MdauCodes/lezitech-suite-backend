@@ -606,6 +606,16 @@ public class CatalogController {
                 "id", id, "cat", catId, "barcode", b.str("barcode", null), "sku", b.str("sku", null), "unit", b.str("unit", null),
                 "price", b.num("price", null), "cost", b.num("cost", null), "reorder", b.num("reorderLevel", null),
                 "tax", b.num("taxRate", null), "description", description(b));
+        // A ready-made list says how a new product is kept: nothing to count (a water refill), or sold by measure (loose oil).
+        // What the business has already keeps its own settings.
+        if (existing == null || run.newSizes.contains(existing)) {
+            if (b.has("uncounted")) {
+                db.exec("UPDATE items SET track_stock = false WHERE id = :id", "id", id);
+            }
+            if (b.has("measured")) {
+                db.exec("UPDATE items SET sold_by_weight = true, unit = :u WHERE id = :id", "id", id, "u", ByWeight.unitFor(b.str("unit", null)));
+            }
+        }
         // Pack columns: "Pack" (carton), "Pieces in a pack", "Pack buying price", "Pack selling price".
         BigDecimal packSize = b.num("packSize", null);
         if (packSize != null && packSize.compareTo(BigDecimal.ONE) > 0) {

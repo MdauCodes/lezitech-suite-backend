@@ -93,6 +93,10 @@ public class BusinessesController {
         if (b.has("brandColor")) {
             body.put("brandColor", b.str("brandColor"));
         }
+        // The same questions as sign-up (what a refill shop sells), followed and checked in the same place.
+        if (raw.get("setupAnswers") != null) {
+            body.put("setupAnswers", raw.get("setupAnswers"));
+        }
         return auth.createWorkspace(body, null, new AuthController.LinkedOwner(person, (UUID) me.get("group_id"), (String) me.get("name")));
     }
 

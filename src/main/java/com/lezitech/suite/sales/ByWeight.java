@@ -17,9 +17,9 @@ public final class ByWeight {
 
     /**
      * "How much was sold, in which unit, for how much", from order_lines aliased {@code l}: the columns every such
-     * question uses, so litres are never added up one way in one report and another way elsewhere.
+     * question uses. Group by the unit ({@code l.unit_name}) as well: kilos, litres and pieces are never added together.
      */
-    public static final String SOLD_COLUMNS = "max(l.unit_name) AS unit, sum(l.qty) AS qty, sum(l.line_total) AS amount";
+    public static final String SOLD_COLUMNS = "l.unit_name AS unit, sum(l.qty) AS qty, sum(l.line_total) AS amount";
 
     private ByWeight() {
     }
@@ -83,7 +83,9 @@ public final class ByWeight {
             BigDecimal oldDiscount = (BigDecimal) line.get("discount");
             BigDecimal oldTotal = (BigDecimal) line.get("lineTotal");
             if (price.multiply(qty).subtract(oldDiscount).setScale(0, RoundingMode.HALF_UP).compareTo(oldTotal) != 0) {
-                return oldTotal.add(oldDiscount).subtract(discount);
+                // The amount was whole shillings; recover it even when the old discount had cents and the total was rounded.
+                BigDecimal amount = oldTotal.add(oldDiscount).subtract(new BigDecimal("0.5")).setScale(0, RoundingMode.CEILING);
+                return amount.subtract(discount).setScale(0, RoundingMode.HALF_UP);
             }
         }
         return price.multiply(qty).subtract(discount).setScale(places(line), RoundingMode.HALF_UP);

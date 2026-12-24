@@ -128,11 +128,16 @@ public class EtimsService {
             throw new IllegalStateException("waiting for the sale's own invoice first");
         }
         List<EtimsClient.Line> lines = new ArrayList<>();
-        for (Map<String, Object> l : jdbc.queryForList("SELECT name, qty, unit_price, tax_rate, line_total FROM order_lines WHERE order_id = ? ORDER BY created_at", orderId)) {
+        for (Map<String, Object> l : jdbc.queryForList("SELECT name, qty, unit_price, unit_name, tax_rate, line_total FROM order_lines WHERE order_id = ? ORDER BY created_at", orderId)) {
             BigDecimal rate = (BigDecimal) l.get("tax_rate");
             BigDecimal total = (BigDecimal) l.get("line_total");
             BigDecimal tax = total.multiply(rate).divide(rate.add(BigDecimal.valueOf(100)), 2, RoundingMode.HALF_UP);
-            lines.add(new EtimsClient.Line((String) l.get("name"), (BigDecimal) l.get("qty"), (BigDecimal) l.get("unit_price"),
+            BigDecimal qty = (BigDecimal) l.get("qty");
+            BigDecimal price = (BigDecimal) l.get("unit_price");
+            if (l.get("unit_name") != null) {
+                price = priceThatMakes(total, qty, price);
+            }
+            lines.add(new EtimsClient.Line((String) l.get("name"), qty, price,
                     EtimsClient.taxBand(rate), total, tax));
         }
         Timestamp when = (Timestamp) (credit ? o.get("refunded_at") : o.get("closed_at"));
@@ -150,6 +155,25 @@ public class EtimsService {
                     s.invoiceNo(), s.signature(), s.controlUnitId(), s.qr(), s.test(), orderId);
         }
         jdbc.update("DELETE FROM etims_queue WHERE order_id = ? AND kind = ?", orderId, kind);
+    }
+
+    /**
+     * A measured line is billed in whole shillings or as the amount the customer handed over, so quantity x shelf price
+     * can differ from it (0.172 L x 290 = 49.88 for KES 50). KRA is told the price that does give the billed amount
+     * (290.70), to as few decimals from 2 as that takes. The amount and the tax are always what was billed.
+     */
+    private static BigDecimal priceThatMakes(BigDecimal total, BigDecimal qty, BigDecimal shelf) {
+        if (qty.signum() == 0 || qty.multiply(shelf).setScale(2, RoundingMode.HALF_UP).compareTo(total) == 0) {
+            return shelf;
+        }
+        BigDecimal price = shelf;
+        for (int places = 2; places <= 6; places++) {
+            price = total.divide(qty, places, RoundingMode.HALF_UP);
+            if (qty.multiply(price).setScale(2, RoundingMode.HALF_UP).compareTo(total) == 0) {
+                break;
+            }
+        }
+        return price;
     }
 
     private String kraPin(UUID tenant) {

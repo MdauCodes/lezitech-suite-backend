@@ -187,7 +187,7 @@ final class NightPdf {
             if (!top.isEmpty()) {
                 p.heading("Best sellers");
                 for (Map<String, Object> t : top) {
-                    p.row(String.valueOf(t.get("name")), n(t.get("qty")).stripTrailingZeros().toPlainString() + " sold, " + kes(t.get("sales")));
+                    p.row(String.valueOf(t.get("name")), n(t.get("qty")).stripTrailingZeros().toPlainString() + (t.get("unit") == null ? "" : " " + t.get("unit")) + " sold, " + kes(t.get("sales")));
                 }
             }
             Map<String, Object> menu = (Map<String, Object>) s.get("menuReport");

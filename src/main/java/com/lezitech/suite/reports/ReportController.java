@@ -124,7 +124,7 @@ public class ReportController {
         out.put("topItems", db.list("""
                 SELECT l.name, """ + ByWeight.SOLD_COLUMNS + """
                  FROM order_lines l JOIN orders o ON o.id = l.order_id
-                WHERE """ + SOLD + " AND o.closed_at >= :month GROUP BY l.name ORDER BY amount DESC LIMIT 8", "month", month));
+                WHERE """ + SOLD + " AND o.closed_at >= :month GROUP BY l.name, l.unit_name ORDER BY amount DESC LIMIT 8", "month", month));
         out.put("recent", db.list("""
                 SELECT o.id, o.number, o.kind, o.status, o.total, o.closed_at, o.created_at, c.name AS customer_name, t.label AS table_label
                 FROM orders o LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN dining_tables t ON t.id = o.table_id
@@ -174,7 +174,7 @@ public class ReportController {
         out.put("byItem", db.list("""
                 SELECT l.name, """ + ByWeight.SOLD_COLUMNS + """
                  FROM order_lines l JOIN orders o ON o.id = l.order_id
-                WHERE """ + window + " GROUP BY l.name ORDER BY amount DESC LIMIT 50", range));
+                WHERE """ + window + " GROUP BY l.name, l.unit_name ORDER BY amount DESC LIMIT 50", range));
         out.put("byMethod", db.list("""
                 SELECT p.method, sum(p.amount) AS amount, count(*) FILTER (WHERE p.kind = 'PAYMENT') AS count
                 FROM payments p WHERE p.created_at >= :from AND p.created_at < :to

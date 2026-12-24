@@ -249,7 +249,7 @@ public class CarcassController {
         for (Map<String, Object> s : db.list("""
                 SELECT l.item_id, sum(l.qty) AS kg, sum(l.line_total) AS money
                 FROM order_lines l JOIN orders o ON o.id = l.order_id
-                WHERE o.status IN ('PAID','CREDIT') AND o.kind <> 'QUOTE' AND l.item_id IN (SELECT item_id FROM carcass_cuts)
+                WHERE o.status IN ('PAID','CREDIT') AND o.kind <> 'QUOTE' AND l.unit_name IS DISTINCT FROM 'L' AND l.item_id IN (SELECT item_id FROM carcass_cuts)
                   AND o.created_at >= (SELECT min(c.cut_at) FROM carcass_cuts k JOIN carcasses c ON c.id = k.carcass_id
                                        WHERE k.item_id = l.item_id AND (c.received_on >= current_date - 90 OR c.id = cast(:one as uuid)))
                 GROUP BY l.item_id""", "one", only)) {
