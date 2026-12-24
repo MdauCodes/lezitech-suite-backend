@@ -2,6 +2,7 @@ package com.lezitech.suite.restaurant;
 
 import com.lezitech.suite.activity.ActivityLog;
 import com.lezitech.suite.common.ApiException;
+import com.lezitech.suite.sales.ByWeight;
 import com.lezitech.suite.common.Db;
 import com.lezitech.suite.sales.OrderService;
 import com.lezitech.suite.tenant.TenantContext;
@@ -144,12 +145,12 @@ public class KitchenService {
         }
         if (substituteId != null) {
             Map<String, Object> sub = db.find("""
-                    SELECT name, price, sold_by_weight FROM items WHERE id = :id AND active AND kind <> 'SERVICE'
+                    SELECT name, price, unit, sold_by_weight FROM items WHERE id = :id AND active AND kind <> 'SERVICE'
                       AND (unavailable_until IS NULL OR unavailable_until <= now())""", "id", substituteId)
                     .orElseThrow(() -> ApiException.bad("That dish can't be offered instead"));
-            // A swap keeps the quantity, so it can't go between something sold by weight and something sold by the piece.
-            if (Boolean.TRUE.equals(sub.get("soldByWeight")) != "kg".equals(l.get("unitName"))) {
-                throw ApiException.bad("Offer something sold the same way: by weight for by weight, by the piece for by the piece");
+            // A swap keeps the quantity, so it can't go between kilos, litres and pieces.
+            if (!java.util.Objects.equals(ByWeight.unitOf(sub), l.get("unitName"))) {
+                throw ApiException.bad("Offer something sold the same way: by weight for by weight, by the litre for by the litre, by the piece for by the piece");
             }
             db.exec("""
                     UPDATE order_lines SET kitchen_status = 'ON_HOLD', substitute_item_id = :sub, substitute_status = 'OFFERED',

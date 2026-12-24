@@ -138,6 +138,8 @@ public class AuthController {
                 SELECT exists(SELECT 1 FROM platform_settings WHERE key = 'disabled_sectors' AND value @> to_jsonb(cast(? as text)))""", Boolean.class, pack.get("key").asText()))) {
             throw ApiException.bad("Signups for this kind of business are paused. Please contact LeziTech.");
         }
+        Map<String, Object> setupAnswers = setupAnswers(raw, pack);
+        pack = onlyChosen(pack, setupAnswers);
         String color = b.str("brandColor", pack.get("color").asText());
         if (!HEX.matcher(color).matches()) {
             color = pack.get("color").asText();
@@ -226,11 +228,11 @@ public class AuthController {
         }
         settings.put("address", b.str("address", ""));
         // Answers to the sub-sector's setup questions (e.g. "Do you sell by weight?"), to tailor the workspace later.
-        if (raw.get("setupAnswers") instanceof Map<?, ?> answers && !answers.isEmpty()) {
-            settings.set("setupAnswers", json.valueToTree(answers));
+        if (!setupAnswers.isEmpty()) {
+            settings.set("setupAnswers", json.valueToTree(setupAnswers));
             // "How do customers order?" At the counter: the till is their screen, so the table plan stays out of the
             // menu (Settings can put it back) and the till opens first.
-            if ("Order at the counter".equals(answers.get("service"))) {
+            if ("Order at the counter".equals(setupAnswers.get("service"))) {
                 for (int i = modules.size() - 1; i >= 0; i--) {
                     if ("floor".equals(modules.get(i).asText())) {
                         modules.remove(i);
@@ -262,8 +264,9 @@ public class AuthController {
         jdbc.update("UPDATE tenants SET group_id = ? WHERE id = ?", owner != null ? owner.groupId() : tenantId, tenantId);
 
         boolean samples = b.bool("withSamples", false);
+        JsonNode chosenPack = pack;
         TenantContext.runAs(tenantId, userId, () -> {
-            seeder.seed(pack, samples, slug);
+            seeder.seed(chosenPack, samples, slug);
             if (samples && extras.contains("rooms")) {
                 seeder.seedExtraRooms();
             }
@@ -274,6 +277,47 @@ public class AuthController {
             jdbc.update("UPDATE tenants SET settings = settings || jsonb_build_object('samplesUntil', clock_timestamp()) WHERE id = ?", tenantId);
         }
         return session(userId, tenantId, "OWNER", name);
+    }
+
+    /** The sign-up answers, with a question's own default filled in when nothing was sent for it. */
+    private static Map<String, Object> setupAnswers(Map<String, Object> raw, JsonNode pack) {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        if (raw.get("setupAnswers") instanceof Map<?, ?> sent) {
+            sent.forEach((k, v) -> out.put(String.valueOf(k), v));
+        }
+        for (JsonNode q : pack.path("questions")) {
+            if (q.has("default")) {
+                out.putIfAbsent(q.get("key").asText(), q.get("default").asBoolean());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Some categories belong to a sign-up question (water, gas, cooking oil): only the ones answered Yes are created,
+     * and at least one must be. Packs without such categories are returned as they are.
+     */
+    private static JsonNode onlyChosen(JsonNode pack, Map<String, Object> answers) {
+        if (!pack.path("seed").has("needsOne")) {
+            return pack;
+        }
+        ObjectNode copy = pack.deepCopy();
+        boolean any = false;
+        for (var it = copy.get("seed").get("categories").elements(); it.hasNext(); ) {
+            JsonNode c = it.next();
+            if (!c.has("answer")) {
+                continue;
+            }
+            if (Boolean.TRUE.equals(answers.get(c.get("answer").asText()))) {
+                any = true;
+            } else {
+                it.remove();
+            }
+        }
+        if (!any) {
+            throw ApiException.bad(copy.get("seed").get("needsOne").asText());
+        }
+        return copy;
     }
 
     @PostMapping("/login")

@@ -2,6 +2,7 @@ package com.lezitech.suite.carcass;
 
 import com.lezitech.suite.activity.ActivityLog;
 import com.lezitech.suite.common.ApiException;
+import com.lezitech.suite.sales.ByWeight;
 import com.lezitech.suite.common.Body;
 import com.lezitech.suite.common.Db;
 import com.lezitech.suite.stock.StockService;
@@ -125,12 +126,12 @@ public class CarcassController {
         for (Map<String, Object> r : rows) {
             Body l = new Body(r);
             UUID itemId = UUID.fromString(l.str("itemId"));
-            Map<String, Object> item = db.one("Cut", "SELECT name, track_stock, sold_by_weight FROM items WHERE id = :id AND active", "id", itemId);
+            Map<String, Object> item = db.one("Cut", "SELECT name, unit, track_stock, sold_by_weight FROM items WHERE id = :id AND active", "id", itemId);
             String name = (String) item.get("name");
             if (!seen.add(itemId)) {
                 throw ApiException.bad(name + " is in the list twice. Add its kg together");
             }
-            if (!Boolean.TRUE.equals(item.get("soldByWeight")) || !Boolean.TRUE.equals(item.get("trackStock"))) {
+            if (!"kg".equals(ByWeight.unitOf(item)) || !Boolean.TRUE.equals(item.get("trackStock"))) {
                 throw ApiException.bad(name + " is not sold by the kg with stock counted. Switch that on in Products first");
             }
             BigDecimal q = kilos(l.num("kg", null), name);
@@ -210,7 +211,7 @@ public class CarcassController {
         // Waste written down during the day for meat sold by the kg also counts.
         BigDecimal daily = db.value("""
                 SELECT coalesce(sum(w.qty), 0) FROM waste_entries w JOIN items i ON i.id = w.item_id
-                WHERE i.sold_by_weight AND w.created_at >= :from""", BigDecimal.class,
+                WHERE i.sold_by_weight AND i.unit <> 'L' AND w.created_at >= :from""", BigDecimal.class,
                 "from", java.sql.Timestamp.from(from.atStartOfDay(NAIROBI).toInstant()));
         Map<String, Object> week = new LinkedHashMap<>();
         week.put("from", from.toString());

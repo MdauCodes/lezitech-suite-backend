@@ -104,7 +104,7 @@ class SubSectorTest extends IntegrationTest {
         assertThat(signupAs("beauty", "clinic", Map.of()).status()).isEqualTo(400);
         // Launch (19 Nov): the types whose own tools aren't built yet open when their phase ships.
         for (String[] soon : new String[][]{{"services", "garage"}, {"services", "laundry"}, {"services", "school"}, {"services", "tailoring"},
-                {"beauty", "gym"}, {"retail", "phones"}, {"retail", "petrol-station"}, {"retail", "gas-water"}}) {
+                {"beauty", "gym"}, {"retail", "phones"}, {"retail", "petrol-station"}}) {
             assertThat(signupAs(soon[0], soon[1], Map.of()).status()).as(soon[1]).isEqualTo(400);
         }
         // Nor can the LeziTech team create one from the control panel.

@@ -65,6 +65,14 @@ public class SeedService {
         }
 
         if (!withSamples) {
+            // Categories that came from the owner's sign-up answers (water, gas, oil) are there even without examples.
+            int sort = 0;
+            for (JsonNode c : seed.path("categories")) {
+                if (c.has("answer")) {
+                    db.exec("INSERT INTO categories (tenant_id, name, color, sort) VALUES (:t, :name, :color, :sort)",
+                            "name", c.get("name").asText(), "color", c.path("color").asText(null), "sort", sort++);
+                }
+            }
             return;
         }
 
@@ -99,7 +107,8 @@ public class SeedService {
                 }
                 // R7: grill meat priced per kg; bakery items baked fresh daily (with yesterday's price).
                 if (i.path("byWeight").asBoolean(false)) {
-                    db.exec("UPDATE items SET sold_by_weight = true, unit = 'kg' WHERE id = :id", "id", itemId);
+                    db.exec("UPDATE items SET sold_by_weight = true, unit = :u WHERE id = :id", "id", itemId,
+                            "u", com.lezitech.suite.sales.ByWeight.unitFor(i.path("unit").asText(null)));
                 }
                 if (i.path("ageRestricted").asBoolean(false)) {
                     db.exec("UPDATE items SET age_restricted = true WHERE id = :id", "id", itemId);

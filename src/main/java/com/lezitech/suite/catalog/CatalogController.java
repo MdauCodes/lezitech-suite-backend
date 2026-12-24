@@ -2,6 +2,7 @@ package com.lezitech.suite.catalog;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.lezitech.suite.common.ApiException;
+import com.lezitech.suite.sales.ByWeight;
 import com.lezitech.suite.common.Body;
 import com.lezitech.suite.common.Db;
 import com.lezitech.suite.common.SheetNumber;
@@ -234,10 +235,14 @@ public class CatalogController {
         if (b.str("barcode", null) != null && !b.str("barcode", "").isBlank()) {
             usesBarcodes();
         }
-        // R7: priced per kg and sold by the weight from the scale. Only changed when sent.
+        // R7: priced per kg or litre and sold by how much is measured out. Only changed when sent.
         if (b.has("soldByWeight")) {
-            boolean kg = b.bool("soldByWeight", false);
-            db.exec("UPDATE items SET sold_by_weight = :w, unit = CASE WHEN :w THEN 'kg' ELSE unit END WHERE id = :id", "id", id, "w", kg);
+            db.exec("UPDATE items SET sold_by_weight = :w WHERE id = :id", "id", id, "w", b.bool("soldByWeight", false));
+        }
+        // A measured item's unit is always "kg" or "L".
+        Map<String, Object> measured = db.find("SELECT unit, sold_by_weight FROM items WHERE id = :id", "id", id).orElse(null);
+        if (measured != null && ByWeight.is(measured)) {
+            db.exec("UPDATE items SET unit = :u WHERE id = :id", "id", id, "u", ByWeight.unitOf(measured));
         }
         // "18+ only": the till checks the customer's age before such an item is paid for. Only the owner or a manager changes it.
         if (b.has("ageRestricted")) {

@@ -2643,12 +2643,11 @@
     },
     {
       "key": "gas-water",
-      "name": "Gas & water refill",
-      "comingSoon": true,
-      "tagline": "LPG refills and cylinders, water refills and deliveries",
+      "name": "Water, gas & oil refill",
+      "tagline": "Water refills, gas cylinders and loose cooking oil on one till",
       "terms": {
         "item": "Product",
-        "items": "Gas & water"
+        "items": "Products"
       },
       "features": {
         "barcode": false,
@@ -2661,10 +2660,44 @@
         "low_stock"
       ],
       "seed": {
+        "needsOne": "Answer Yes to at least one: water, gas or cooking oil",
         "categories": [
+          {
+            "name": "Water",
+            "color": "#0284c7",
+            "answer": "water",
+            "items": [
+              {
+                "name": "20L water refill",
+                "price": 50,
+                "cost": 15,
+                "kind": "SERVICE"
+              },
+              {
+                "name": "10L water refill",
+                "price": 30,
+                "cost": 8,
+                "kind": "SERVICE"
+              },
+              {
+                "name": "5L water refill",
+                "price": 20,
+                "cost": 4,
+                "kind": "SERVICE"
+              },
+              {
+                "name": "New 20L bottle with water",
+                "price": 450,
+                "cost": 280,
+                "stock": 25,
+                "reorder": 8
+              }
+            ]
+          },
           {
             "name": "Gas",
             "color": "#dc2626",
+            "answer": "gas",
             "items": [
               {
                 "name": "6kg gas refill",
@@ -2693,31 +2726,43 @@
                 "cost": 800,
                 "stock": 10,
                 "reorder": 3
+              },
+              {
+                "name": "Gas regulator",
+                "price": 700,
+                "cost": 450,
+                "stock": 10,
+                "reorder": 3
+              },
+              {
+                "name": "Gas hose pipe",
+                "price": 200,
+                "cost": 120,
+                "stock": 20,
+                "reorder": 5
               }
             ]
           },
           {
-            "name": "Water",
-            "color": "#0284c7",
+            "name": "Cooking oil",
+            "color": "#ca8a04",
+            "answer": "oil",
             "items": [
               {
-                "name": "20L water refill",
-                "price": 50,
-                "cost": 15,
-                "kind": "SERVICE"
+                "name": "Cooking oil (salad), loose",
+                "price": 290,
+                "cost": 240,
+                "unit": "L",
+                "byWeight": true,
+                "stock": 60,
+                "reorder": 15
               },
               {
-                "name": "New 20L bottle with water",
-                "price": 450,
-                "cost": 280,
-                "stock": 25,
-                "reorder": 8
-              },
-              {
-                "name": "Delivery (within estate)",
-                "price": 100,
-                "cost": 0,
-                "kind": "SERVICE"
+                "name": "Empty 1L bottle",
+                "price": 20,
+                "cost": 10,
+                "stock": 50,
+                "reorder": 15
               }
             ]
           }
@@ -2725,18 +2770,32 @@
       },
       "questions": [
         {
-          "key": "delivery",
-          "label": "Do you deliver gas and water?",
-          "type": "yesno"
+          "key": "water",
+          "label": "Do you refill or sell water?",
+          "type": "yesno",
+          "default": true
+        },
+        {
+          "key": "gas",
+          "label": "Do you sell or refill gas?",
+          "type": "yesno",
+          "default": true
+        },
+        {
+          "key": "oil",
+          "label": "Do you refill cooking oil (salad oil)?",
+          "type": "yesno",
+          "default": false
         }
       ],
       "seo": {
-        "headline": "Gas and water refill shop software for Kenya",
-        "pitch": "Sell gas refills, cylinders and water on one till, track cylinder stock and record every delivery.",
+        "headline": "Water, gas and cooking oil refill shop POS for Kenya",
+        "pitch": "Sell water refills, gas and loose cooking oil on one till, by the bottle, by the cylinder, by the litre or by the amount the customer has",
         "keywords": [
+          "water refill station POS Kenya",
           "gas shop POS Kenya",
-          "LPG dealer software",
-          "water refill station system"
+          "LPG dealer software Kenya",
+          "cooking oil refill shop"
         ]
       },
       "examples": {

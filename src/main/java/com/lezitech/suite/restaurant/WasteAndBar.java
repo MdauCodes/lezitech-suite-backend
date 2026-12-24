@@ -2,6 +2,7 @@ package com.lezitech.suite.restaurant;
 
 import com.lezitech.suite.activity.ActivityLog;
 import com.lezitech.suite.common.ApiException;
+import com.lezitech.suite.sales.ByWeight;
 import com.lezitech.suite.common.Body;
 import com.lezitech.suite.common.Db;
 import com.lezitech.suite.stock.StockService;
@@ -80,7 +81,8 @@ public class WasteAndBar {
             throw ApiException.bad("Say how much was wasted");
         }
         if (qty.stripTrailingZeros().scale() > 3) {
-            throw ApiException.bad("Weigh the waste to 3 decimals at most, for example 0.750 kg");
+            throw ApiException.bad("L".equals(ByWeight.unitOf(item)) ? "Measure the waste to 3 decimals at most, for example 0.750 L"
+                    : "Weigh the waste to 3 decimals at most, for example 0.750 kg");
         }
         String reason = b.str("reason", "").toUpperCase();
         if (!REASONS.contains(reason)) {
@@ -118,7 +120,7 @@ public class WasteAndBar {
                 VALUES (:t, :item, :qty, :reason, :note, :value, :u) RETURNING id""",
                 "item", itemId, "qty", qty, "reason", reason, "note", note, "value", value);
         // In a butchery, meat sold by the kg always goes to the Activity log, whatever it is worth.
-        if (value.compareTo(BIG_WASTE) > 0 || (Boolean.TRUE.equals(item.get("soldByWeight")) && carcassFeature.enabled())) {
+        if (value.compareTo(BIG_WASTE) > 0 || ("kg".equals(ByWeight.unitOf(item)) && carcassFeature.enabled())) {
             activity.record("WASTE", ActivityLog.CONCERN, "Waste: " + qty.stripTrailingZeros().toPlainString() + " " + item.get("unit") + " "
                     + item.get("name") + " (" + reason.toLowerCase().replace('_', ' ') + "), worth " + value.toPlainString() + " at cost",
                     null, itemId, value, null, Map.of("note", note == null ? "" : note));

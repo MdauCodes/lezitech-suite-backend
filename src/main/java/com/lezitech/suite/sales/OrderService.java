@@ -165,7 +165,9 @@ public class OrderService {
             String station = null;
             // A whole pack (a carton of 24): one line, its own price, and that many pieces off stock.
             BigDecimal packSize = null;
-            boolean byWeight = false; // sold by weight: the quantity is kilos
+            String measure = null; // "kg" or "L" when sold by measure: the quantity is kilos or litres
+            // A measured item bought by amount ("KES 50 of oil"): the till sends the amount, the quantity is worked out here.
+            BigDecimal amount = l.num("amount", null);
             if (l.has("itemId")) {
                 item = db.one("Item", "SELECT * FROM items WHERE id = :id", "id", l.str("itemId"));
                 name = (String) item.get("name");
@@ -176,11 +178,11 @@ public class OrderService {
                     throw ApiException.bad(name + " is a kitchen ingredient, not something to sell");
                 }
                 price = (BigDecimal) item.get("price");
-                byWeight = ByWeight.is(item);
-                if (byWeight) {
-                    qty = ByWeight.checkedKg(qty, name);
+                measure = ByWeight.unitOf(item);
+                if (measure != null && amount == null) {
+                    qty = ByWeight.checkedQty(qty, name, measure);
                 }
-                if (wholesale && item.get("wholesalePrice") != null) {
+                if (wholesale && amount == null && item.get("wholesalePrice") != null) {
                     BigDecimal min = (BigDecimal) item.get("wholesaleMinQty");
                     if (min == null || qty.compareTo(min) >= 0) {
                         price = (BigDecimal) item.get("wholesalePrice");
@@ -196,8 +198,8 @@ public class OrderService {
                         happyDeal = happy.dealId();
                     }
                 }
-                if (l.bool("asPack", false) && byWeight) {
-                    throw ApiException.bad(name + " is sold by weight, not by the pack");
+                if (l.bool("asPack", false) && measure != null) {
+                    throw ApiException.bad(name + " is sold " + ("L".equals(measure) ? "by the litre" : "by weight") + ", not by the pack");
                 }
                 if (l.bool("asPack", false)) {
                     BigDecimal size = (BigDecimal) item.get("buySize");
@@ -221,8 +223,16 @@ public class OrderService {
                             Map.of("qty", qty, "price", price));
                 }
             }
-            // A by-weight item is always sold at its price per kg; a price typed at the till is ignored.
-            if (l.has("unitPrice") && item != null && !byWeight && l.num("unitPrice").compareTo(price) != 0) {
+            if (amount != null) {
+                if (measure == null) {
+                    throw ApiException.bad("Only something sold by the kg or the litre can be sold by amount");
+                }
+                if (l.has("unitPrice") && l.num("unitPrice").compareTo(price) != 0) {
+                    throw ApiException.bad("The price of " + name + " is not the till's to change");
+                }
+            }
+            // A measured item is always sold at its price per kg or litre; a price typed at the till is ignored.
+            if (l.has("unitPrice") && item != null && measure == null && l.num("unitPrice").compareTo(price) != 0) {
                 // A price typed at the till. Down to the lowest price is the cashier's call (if the owner allows);
                 // anything below it needs a manager's PIN. Both are written to the activity log.
                 BigDecimal asked = l.num("unitPrice");
@@ -272,21 +282,34 @@ public class OrderService {
                 optionsTotal = optionsTotal.add(new Body(o).num("price", BigDecimal.ZERO));
             }
             BigDecimal unit = price.add(optionsTotal);
+            if (amount != null) {
+                qty = ByWeight.quantityFor(amount, unit, name, measure);
+                BigDecimal min = (BigDecimal) item.get("wholesaleMinQty");
+                if (wholesale && item.get("wholesalePrice") != null && (min == null || qty.compareTo(min) >= 0)) {
+                    unit = ((BigDecimal) item.get("wholesalePrice")).add(optionsTotal);
+                    qty = ByWeight.quantityFor(amount, unit, name, measure);
+                }
+                // A quantity sent along with the amount must be what that amount buys.
+                if (l.has("qty") && l.num("qty").multiply(unit).subtract(amount).abs().compareTo(unit.multiply(new BigDecimal("0.0005"))) > 0) {
+                    throw ApiException.bad("The amount and the quantity of " + name + " do not agree. Add it again");
+                }
+            }
+            BigDecimal gross = amount != null ? amount : unit.multiply(qty);
             BigDecimal discount = l.num("discount", BigDecimal.ZERO);
             if (discount.signum() < 0) {
                 throw ApiException.bad("A discount can't be below zero");
             }
             if (discount.signum() > 0 && !trusted) {
                 String by = approvals.require(approvalSource, "a discount on " + name);
-                approvals.checkDiscountLimit(discount, unit.multiply(qty));
+                approvals.checkDiscountLimit(discount, gross);
                 BigDecimal lowest = item == null || packSize != null ? null : (BigDecimal) item.get("wholesalePrice");
-                boolean underLowest = lowest != null && unit.multiply(qty).subtract(discount).compareTo(lowest.multiply(qty)) < 0;
-                activity.record("DISCOUNT", underLowest || bigDiscount(discount, unit.multiply(qty)) ? com.lezitech.suite.activity.ActivityLog.CONCERN
+                boolean underLowest = lowest != null && gross.subtract(discount).compareTo(lowest.multiply(qty)) < 0;
+                activity.record("DISCOUNT", underLowest || bigDiscount(discount, gross) ? com.lezitech.suite.activity.ActivityLog.CONCERN
                                 : com.lezitech.suite.activity.ActivityLog.NOTICE,
                         "Discount of " + discount.toPlainString() + " on " + name + (underLowest ? ", taking it below its lowest price" : ""),
                         orderId, item == null ? null : UUID.fromString(item.get("id").toString()), discount, by, Map.of("qty", qty));
             }
-            BigDecimal lineTotal = unit.multiply(qty).subtract(discount).setScale(byWeight ? 0 : 2, RoundingMode.HALF_UP);
+            BigDecimal lineTotal = gross.subtract(discount).setScale(measure != null && amount == null ? 0 : 2, RoundingMode.HALF_UP);
             if (lineTotal.signum() < 0) {
                 throw ApiException.bad("The discount on " + name + " is bigger than its price");
             }
@@ -299,7 +322,7 @@ public class OrderService {
                     "qty", qty, "unit", unit, "tax", tax, "discount", discount, "total", lineTotal,
                     "options", db.toJson(options), "note", l.str("note", null), "course", l.integer("course", 1),
                     "station", combo ? null : station, "staff", l.has("staffId") ? staffIdOrBad(l.str("staffId")) : null,
-                    "happy", happyDeal, "ks", combo ? "SERVED" : "PENDING", "pack", packSize, "unitName", byWeight ? "kg" : null);
+                    "happy", happyDeal, "ks", combo ? "SERVED" : "PENDING", "pack", packSize, "unitName", measure);
             // R6: a combo's parts go to the kitchen and bar (and use up stock and recipes) as KES 0 lines under it.
             for (UUID part : parts) {
                 Map<String, Object> pi = db.one("Item", "SELECT name, station, tax_rate FROM items WHERE id = :id", "id", part);
@@ -331,7 +354,7 @@ public class OrderService {
      */
     public void setDeliveredQty(UUID orderId, UUID lineId, BigDecimal qty, String why) {
         Map<String, Object> l = db.find("""
-                SELECT name, qty, unit_price, discount, unit_name, item_id FROM order_lines WHERE id = :id AND order_id = :o""",
+                SELECT name, qty, unit_price, discount, line_total, unit_name, item_id FROM order_lines WHERE id = :id AND order_id = :o""",
                 "id", lineId, "o", orderId).orElse(null);
         if (l == null) {
             return;
@@ -349,8 +372,7 @@ public class OrderService {
             return;
         }
         BigDecimal discount = ((BigDecimal) l.get("discount")).multiply(qty).divide(before, 2, RoundingMode.HALF_UP);
-        int places = "kg".equals(l.get("unitName")) ? 0 : 2;
-        BigDecimal total = ((BigDecimal) l.get("unitPrice")).multiply(qty).subtract(discount).setScale(places, RoundingMode.HALF_UP).max(BigDecimal.ZERO);
+        BigDecimal total = ByWeight.lineTotal(l, qty, discount).max(BigDecimal.ZERO);
         db.exec("UPDATE order_lines SET qty = :q, discount = :d, line_total = :t2 WHERE id = :id", "q", qty, "d", discount, "t2", total, "id", lineId);
         recalc(orderId);
         BigDecimal off = before.subtract(qty);

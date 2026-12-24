@@ -173,8 +173,8 @@ public class OrderController {
             approvals.requireManager(b, "changing a dish the kitchen already has");
         }
         BigDecimal qty = b.num("qty", (BigDecimal) line.get("qty"));
-        if ("kg".equals(line.get("unitName"))) {
-            ByWeight.checkedKg(qty, (String) line.get("name"));
+        if (ByWeight.isLine(line)) {
+            ByWeight.checkedQty(qty, (String) line.get("name"), (String) line.get("unitName"));
         }
         BigDecimal newDiscount = b.num("discount", (BigDecimal) line.get("discount"));
         if (newDiscount.signum() < 0) {
@@ -184,7 +184,8 @@ public class OrderController {
             approvals.require(b, "a discount");
             approvals.checkDiscountLimit(newDiscount, ((BigDecimal) line.get("unitPrice")).multiply(qty));
         }
-        if (((BigDecimal) line.get("unitPrice")).multiply(qty).compareTo(newDiscount) < 0) {
+        if (ByWeight.lineTotal(line, qty, newDiscount).signum() < 0
+                || (!ByWeight.isLine(line) && ((BigDecimal) line.get("unitPrice")).multiply(qty).compareTo(newDiscount) < 0)) {
             throw com.lezitech.suite.common.ApiException.bad("The discount is bigger than the price");
         }
         // While a manager is being asked whether to cancel this bill, nothing may take value off it -- otherwise
@@ -221,10 +222,9 @@ public class OrderController {
         }
         if (qty.signum() > 0) {
             db.exec("""
-                    UPDATE order_lines SET qty = :qty, note = :note, discount = :discount,
-                           line_total = round(unit_price * :qty - :discount, CASE WHEN unit_name = 'kg' THEN 0 ELSE 2 END) WHERE id = :lineId""",
+                    UPDATE order_lines SET qty = :qty, note = :note, discount = :discount, line_total = :total WHERE id = :lineId""",
                     "lineId", lineId, "qty", qty, "note", b.str("note", (String) line.get("note")),
-                    "discount", b.num("discount", (BigDecimal) line.get("discount")));
+                    "discount", newDiscount, "total", ByWeight.lineTotal(line, qty, newDiscount));
         }
         orders.recalc(id);
         return orders.detail(id);
