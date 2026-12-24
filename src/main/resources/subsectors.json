@@ -2651,7 +2651,8 @@
       },
       "features": {
         "barcode": false,
-        "credit": true
+        "credit": true,
+        "allowNegativeStock": true
       },
       "kpis": [
         "sales_today",
@@ -2669,29 +2670,29 @@
             "items": [
               {
                 "name": "20L water refill",
-                "price": 50,
+                "price": 150,
                 "cost": 15,
                 "kind": "PRODUCT",
                 "track": false
               },
               {
                 "name": "10L water refill",
-                "price": 30,
+                "price": 80,
                 "cost": 8,
                 "kind": "PRODUCT",
                 "track": false
               },
               {
                 "name": "5L water refill",
-                "price": 20,
+                "price": 40,
                 "cost": 4,
                 "kind": "PRODUCT",
                 "track": false
               },
               {
                 "name": "New 20L bottle with water",
-                "price": 450,
-                "cost": 280,
+                "price": 1100,
+                "cost": 800,
                 "stock": 25,
                 "reorder": 8
               }
@@ -2704,22 +2705,22 @@
             "items": [
               {
                 "name": "6kg gas refill",
-                "price": 1250,
-                "cost": 1080,
+                "price": 1500,
+                "cost": 1300,
                 "stock": 30,
                 "reorder": 10
               },
               {
                 "name": "13kg gas refill",
-                "price": 2900,
-                "cost": 2550,
+                "price": 3400,
+                "cost": 3000,
                 "stock": 20,
                 "reorder": 6
               },
               {
                 "name": "New 6kg cylinder with gas",
-                "price": 4800,
-                "cost": 4100,
+                "price": 4000,
+                "cost": 3400,
                 "stock": 8,
                 "reorder": 3
               },

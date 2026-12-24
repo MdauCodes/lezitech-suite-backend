@@ -115,8 +115,8 @@ class RefillShopTest extends IntegrationTest {
         post("/shifts/open", owner, Map.of("openingCash", 0));
         String id = item(owner, "20L water refill").get("id").asText();
         Res sale = sell(Map.of("itemId", id, "qty", 3));
-        assertThat(total(sale)).isEqualByComparingTo("150");
-        assertThat(total(pay(sale.at("/id").asText(), 150))).isEqualByComparingTo("150");
+        assertThat(total(sale)).isEqualByComparingTo("450");
+        assertThat(total(pay(sale.at("/id").asText(), 450))).isEqualByComparingTo("450");
         assertThat(names(owner, "/stock")).contains("New 20L bottle with water").doesNotContain("20L water refill");
         assertThat(get("/reports/dashboard", owner).body().get("topItems").toString()).contains("20L water refill");
         assertThat(get("/reports/back-office", owner).body().get("lowStock").toString()).doesNotContain("water refill");
@@ -229,7 +229,8 @@ class RefillShopTest extends IntegrationTest {
                 Map.of("name", "Drinking water refill 1L", "group", "Drinking water refill", "size", "1L", "kind", "PRODUCT", "price", "10", "uncounted", "yes"),
                 Map.of("name", "Drinking water refill 5L", "group", "Drinking water refill", "size", "5L", "kind", "PRODUCT", "price", "40", "uncounted", "yes"),
                 Map.of("name", "Cooking oil (salad), loose", "kind", "PRODUCT", "unit", "L", "price", "290", "stock", "20", "measured", "yes"),
-                Map.of("name", "Gas refill K-Gas 6kg", "kind", "PRODUCT", "price", "1500", "stock", "4"))));
+                Map.of("name", "Gas refill K-Gas 6kg", "kind", "PRODUCT", "price", "1500", "stock", "4"),
+                Map.of("name", "Gas refill Afrigas 6kg", "kind", "PRODUCT", "price", "1500"))));
         assertThat(in.status()).as(in.body().toString()).isEqualTo(200);
         assertThat(in.at("/skipped").asInt()).as(in.body().toString()).isZero();
         JsonNode water = item(owner, "Drinking water refill 5L");
@@ -239,6 +240,10 @@ class RefillShopTest extends IntegrationTest {
         assertThat(oil.get("unit").asText()).isEqualTo("L");
         assertThat(total(sell(Map.of("itemId", oil.get("id").asText(), "amount", 50)))).isEqualByComparingTo("50");
         assertThat(onHand("Gas refill K-Gas 6kg")).isEqualByComparingTo("4");
+        // Added with "I'll count later": counted stock at 0 that a refill shop may sell at once, counted afterwards.
+        JsonNode uncountedYet = item(owner, "Gas refill Afrigas 6kg");
+        assertThat(uncountedYet.get("trackStock").asBoolean()).isTrue();
+        assertThat(total(sell(Map.of("itemId", uncountedYet.get("id").asText(), "qty", 1)))).isEqualByComparingTo("1500");
     }
 
     @Test
