@@ -17,6 +17,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +66,8 @@ public class Empties {
     /**
      * What the till was told, sent beside a sale or its payment:
      * {customer:{id | name, phone}, lines:[{itemId, brought, lent}], deposits:[{containerId, amount, method, reference}]}.
+     * "brought" is a number (the product's own container) or [{containerId, qty}] when the empties are other brands.
+     * Only the same kind and size counts; anything else is left unanswered.
      * The answers wait on the order lines until the sale closes; a deposit is recorded now, as the money is taken now.
      */
     public void answers(UUID orderId, Body sale) {
@@ -82,27 +85,47 @@ public class Empties {
             if (item == null) {
                 continue;
             }
-            BigDecimal brought = count(a.raw("brought"));
+            UUID own = db.find("SELECT container_id FROM items WHERE id = :i AND container_mode = 'SWAP'", "i", item)
+                    .map(r -> uuid(r.get("containerId"))).orElse(null);
+            if (own == null) {
+                continue;
+            }
+            Map<UUID, BigDecimal> brought = new LinkedHashMap<>();
+            if (a.raw("brought") instanceof List<?>) {
+                for (Body x : bodies(a.raw("brought"))) {
+                    UUID as = uuid(x.raw("containerId"));
+                    if (as != null && sameSize(own, as)) {
+                        brought.merge(as, count(x.raw("qty")), BigDecimal::add);
+                    }
+                }
+            } else {
+                brought.put(own, count(a.raw("brought")));
+            }
             // Lending without knowing who to is not a loan anyone can follow up: leave it "not asked".
             BigDecimal lent = customer == null ? BigDecimal.ZERO : count(a.raw("lent"));
             for (Map<String, Object> l : db.list("""
-                    SELECT l.id, l.qty * coalesce(l.pack_size, 1) AS qty, l.empties_brought, l.empties_lent
-                    FROM order_lines l JOIN items i ON i.id = l.item_id
-                    WHERE l.order_id = :o AND l.item_id = :i AND i.container_mode = 'SWAP' AND i.container_id IS NOT NULL
-                    ORDER BY l.created_at, l.id""", "o", orderId, "i", item)) {
-                if (l.get("emptiesBrought") != null || l.get("emptiesLent") != null) {
+                    SELECT id, qty * coalesce(pack_size, 1) AS qty, empties_lent FROM order_lines
+                    WHERE order_id = :o AND item_id = :i ORDER BY created_at, id""", "o", orderId, "i", item)) {
+                if (l.get("emptiesLent") != null) {
                     continue;
                 }
                 BigDecimal room = ((BigDecimal) l.get("qty")).max(BigDecimal.ZERO);
-                BigDecimal b = brought.min(room);
-                BigDecimal x = lent.min(room.subtract(b));
-                brought = brought.subtract(b);
+                List<Map<String, Object>> took = new ArrayList<>();
+                for (Map.Entry<UUID, BigDecimal> x : brought.entrySet()) {
+                    BigDecimal n = x.getValue().min(room);
+                    if (n.signum() > 0) {
+                        took.add(Map.of("id", x.getKey().toString(), "qty", n));
+                        x.setValue(x.getValue().subtract(n));
+                        room = room.subtract(n);
+                    }
+                }
+                BigDecimal x = lent.min(room);
                 lent = lent.subtract(x);
-                if (b.signum() == 0 && x.signum() == 0) {
+                if (took.isEmpty() && x.signum() == 0) {
                     continue;
                 }
-                db.exec("UPDATE order_lines SET empties_brought = :b, empties_lent = :x, empties_customer_id = :c WHERE id = :id",
-                        "id", l.get("id"), "b", b, "x", x, "c", x.signum() > 0 ? customer : null);
+                db.exec("UPDATE order_lines SET empties_brought = cast(:b as jsonb), empties_lent = :x, empties_customer_id = :c WHERE id = :id",
+                        "id", l.get("id"), "b", db.toJson(took), "x", x, "c", x.signum() > 0 ? customer : null);
             }
         }
         takeDeposits(orderId, e, customer, sale.has("offlineAt"));
@@ -165,10 +188,11 @@ public class Empties {
     public void closed(UUID orderId) {
         boolean on = enabled();
         for (Map<String, Object> l : db.list("""
-                SELECT i.container_id, l.qty * coalesce(l.pack_size, 1) AS qty, l.empties_brought, l.empties_lent, l.empties_customer_id
+                SELECT i.container_id, l.qty * coalesce(l.pack_size, 1) AS qty, l.empties_brought::text AS brought,
+                       l.empties_lent, l.empties_customer_id
                 FROM order_lines l JOIN items i ON i.id = l.item_id
                 WHERE l.order_id = :o AND i.container_mode = 'SWAP' AND i.container_id IS NOT NULL""", "o", orderId)) {
-            boolean answered = l.get("emptiesBrought") != null || l.get("emptiesLent") != null;
+            boolean answered = l.get("emptiesLent") != null;
             if (!on && !answered) {
                 continue;
             }
@@ -176,10 +200,14 @@ public class Empties {
             BigDecimal qty = ((BigDecimal) l.get("qty")).max(BigDecimal.ZERO);
             // The quantity may have been lowered after the question was answered.
             BigDecimal lent = nz(l.get("emptiesLent")).min(qty);
-            BigDecimal brought = nz(l.get("emptiesBrought")).min(qty.subtract(lent));
-            BigDecimal rest = qty.subtract(lent).subtract(brought);
-            if (brought.signum() > 0) {
-                move(container, "EMPTY", brought, "SALE_BROUGHT", null, orderId, null, null);
+            BigDecimal rest = qty.subtract(lent);
+            for (JsonNode x : read((String) l.get("brought"))) {
+                UUID as = uuid(x.path("id").asText());
+                BigDecimal n = x.path("qty").decimalValue().min(rest);
+                if (n.signum() > 0 && as != null && sameSize(container, as)) {
+                    move(as, "EMPTY", n, "SALE_BROUGHT", null, orderId, null, null);
+                    rest = rest.subtract(n);
+                }
             }
             if (lent.signum() > 0) {
                 move(container, "CUSTOMER", lent, "SALE_LENT", uuid(l.get("emptiesCustomerId")), orderId, null, null);
@@ -188,6 +216,38 @@ public class Empties {
                 move(container, "NONE", rest, "NOT_ASKED", null, orderId, null, null);
             }
         }
+    }
+
+    private JsonNode read(String text) {
+        try {
+            return text == null ? json.createArrayNode() : json.readTree(text);
+        } catch (Exception e) {
+            return json.createArrayNode();
+        }
+    }
+
+    /** An empty can stand in for another only when it is the same kind and size; the brand may differ. */
+    boolean sameSize(UUID one, UUID other) {
+        return db.value("""
+                SELECT count(*) FROM container_types a JOIN container_types b ON a.kind = b.kind AND a.size = b.size AND a.unit = b.unit
+                WHERE a.id = :a AND b.id = :b""", Long.class, "a", one, "b", other) > 0;
+    }
+
+    /** "K-Gas 6kg cylinder", "20L bottle". */
+    public static String nameOf(String kind, BigDecimal size, String unit, String brand) {
+        String n = size.stripTrailingZeros().toPlainString() + unit + " " + kind.toLowerCase();
+        return brand == null || brand.isBlank() ? n : brand.trim() + " " + n;
+    }
+
+    /** The container of this kind, size and brand, made if the business has none yet. */
+    public UUID type(String kind, BigDecimal size, String unit, String brand, BigDecimal worth, BigDecimal deposit) {
+        String b = brand == null ? "" : brand.trim();
+        UUID found = db.value("SELECT id FROM container_types WHERE kind = :k AND size = :s AND unit = :u2 AND lower(brand) = lower(:b)",
+                UUID.class, "k", kind, "s", size, "u2", unit, "b", b);
+        return found != null ? found : db.insert("""
+                INSERT INTO container_types (tenant_id, kind, size, unit, brand, name, worth, deposit)
+                VALUES (:t, :k, :s, :u2, :b, :n, :w, :d) RETURNING id""",
+                "k", kind, "s", size, "u2", unit, "b", b, "n", nameOf(kind, size, unit, b), "w", worth, "d", deposit);
     }
 
     /**

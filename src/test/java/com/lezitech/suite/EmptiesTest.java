@@ -102,6 +102,7 @@ class EmptiesTest extends IntegrationTest {
     void aNewRefillShopStartsLinkedAndUncounted() {
         shop();
         assertThat(item(owner, "20L water refill").get("containerMode").asText()).isEqualTo("WAIT");
+        assertThat(get("/empties", owner).at("/types")).hasSize(5);
         assertThat(item(owner, "6kg gas refill").get("containerMode").asText()).isEqualTo("SWAP");
         assertThat(item(owner, "New 6kg cylinder with gas").get("containerMode").asText()).isEqualTo("NEW");
         JsonNode six = typeRow("6kg cylinder");
@@ -343,6 +344,52 @@ class EmptiesTest extends IntegrationTest {
         // Saving a product the old way keeps its link.
         ok(call("PUT", "/items/" + item(t, "6kg gas refill").get("id").asText(), t, Map.of("name", "6kg gas refill", "price", 1600, "trackStock", true)));
         assertThat(item(t, "6kg gas refill").get("containerMode").asText()).isEqualTo("SWAP");
+    }
+
+    private String add(String kind, Object size, String brand) {
+        return ok(post("/empties/types", owner, Map.of("kind", kind, "size", size, "brand", brand, "worth", 3000, "deposit", 500))).get("id").asText();
+    }
+
+    private void sellWithEmpties(int qty, Object brought) {
+        String refill = id("13kg gas refill");
+        ok(post("/orders", owner, Map.of("lines", line(refill, qty), "payments", List.of(Map.of("method", "CASH", "amount", 3400 * qty)),
+                "empties", Map.of("lines", List.of(Map.of("itemId", refill, "brought", brought))))));
+    }
+
+    @Test
+    void sizesAndBrandsAreCountedApartAndOnlyTheSameSizeCanStandIn() {
+        shop();
+        String own13 = type("13kg cylinder");
+        String six = type("6kg cylinder");
+        String kgas13 = add("CYLINDER", 13, "K-Gas");
+        String kgas6 = add("CYLINDER", 6, "K-Gas");
+        assertThat(typeRow("K-Gas 13kg cylinder").get("brand").asText()).isEqualTo("K-Gas");
+        assertThat(post("/empties/types", owner, Map.of("kind", "CYLINDER", "size", 13, "brand", "k-gas")).status()).isEqualTo(409);
+        add("JERRYCAN", 18.9, "");
+        assertThat(typeRow("18.9L jerrycan").get("unit").asText()).isEqualTo("L");
+        for (String t : List.of(own13, six, kgas13, kgas6)) {
+            ok(post("/empties/count", owner, Map.of("containerId", t, "empties", 0)));
+        }
+        // A 6kg empty handed over for a 13kg refill is not a swap: nothing is counted for either size.
+        sellWithEmpties(1, List.of(Map.of("containerId", six, "qty", 1)));
+        sellWithEmpties(1, List.of(Map.of("containerId", kgas6, "qty", 1)));
+        assertThat(jdbcCount("NOT_ASKED")).isEqualByComparingTo("2");
+        // Another brand of the same size is, and it is that brand which is now in the shop.
+        sellWithEmpties(3, List.of(Map.of("containerId", kgas13, "qty", 2), Map.of("containerId", own13, "qty", 1)));
+        assertThat(num(typeRow("K-Gas 13kg cylinder").get("empty"))).isEqualByComparingTo("2");
+        assertThat(num(typeRow("13kg cylinder").get("empty"))).isEqualByComparingTo("1");
+        assertThat(num(typeRow("6kg cylinder").get("empty"))).isZero();
+        assertThat(num(typeRow("K-Gas 6kg cylinder").get("empty"))).isZero();
+
+        // The same when a lent one comes back.
+        String refill = id("13kg gas refill");
+        ok(post("/orders", owner, Map.of("lines", line(refill, 1), "payments", List.of(Map.of("method", "CASH", "amount", 3400)),
+                "empties", Map.of("customer", JANE, "lines", List.of(Map.of("itemId", refill, "lent", 1))))));
+        String jane = person().get("customerId").asText();
+        assertThat(post("/empties/return", owner, Map.of("containerId", own13, "customerId", jane, "qty", 1, "broughtAs", six)).status()).isEqualTo(400);
+        ok(post("/empties/return", owner, Map.of("containerId", own13, "customerId", jane, "qty", 1, "broughtAs", kgas13)));
+        assertThat(num(typeRow("K-Gas 13kg cylinder").get("empty"))).isEqualByComparingTo("3");
+        assertThat(num(typeRow("13kg cylinder").get("empty"))).isEqualByComparingTo("1");
     }
 
     @Test

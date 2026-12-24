@@ -1,16 +1,21 @@
--- V91: empties and loans for refill shops. Container types (6kg cylinder, 20L bottle), a record of what moved
+-- V91: empties and loans for refill shops. Container types (a kind, a size and for gas a brand: each counted, lent and
+-- valued on its own), a record of what moved
 -- (only ever added to; counts are its sums) and the deposits customers leave. Full containers are not kept here:
 -- they are the linked product's own stock.
 
 CREATE TABLE container_types (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id  uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-    name       varchar(80) NOT NULL,
+    kind       varchar(8)  NOT NULL CHECK (kind IN ('CYLINDER', 'BOTTLE', 'JERRYCAN')),
+    size       numeric(8,2) NOT NULL CHECK (size > 0),
+    unit       varchar(2)  NOT NULL CHECK (unit IN ('kg', 'L')),
+    brand      varchar(40) NOT NULL DEFAULT '',
+    name       varchar(80) NOT NULL,   -- made from the four above, e.g. K-Gas 6kg cylinder
     worth      numeric(14,2) NOT NULL DEFAULT 0 CHECK (worth >= 0),
     deposit    numeric(14,2) NOT NULL DEFAULT 0 CHECK (deposit >= 0),
     created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX ux_container_types_name ON container_types (tenant_id, lower(name));
+CREATE UNIQUE INDEX ux_container_types ON container_types (tenant_id, kind, size, unit, lower(brand));
 
 -- The link sits on the product that is sold (the size). WAIT: filled while they wait, nothing moves.
 -- SWAP: a full one goes out and an empty should come in. NEW: the customer keeps the container.
@@ -18,7 +23,8 @@ ALTER TABLE items ADD COLUMN container_id uuid REFERENCES container_types(id) ON
 ALTER TABLE items ADD COLUMN container_mode varchar(4) CHECK (container_mode IN ('WAIT', 'SWAP', 'NEW'));
 
 -- What the till was told on each line; it takes effect when the sale closes. Empty means "not asked".
-ALTER TABLE order_lines ADD COLUMN empties_brought numeric(14,3);
+-- Empties brought, by the container actually brought (it may be another brand of the same size): [{"id":..,"qty":..}]
+ALTER TABLE order_lines ADD COLUMN empties_brought jsonb;
 ALTER TABLE order_lines ADD COLUMN empties_lent numeric(14,3);
 ALTER TABLE order_lines ADD COLUMN empties_customer_id uuid REFERENCES customers(id) ON DELETE SET NULL;
 

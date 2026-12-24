@@ -60,7 +60,7 @@ public class EmptiesController {
     @GetMapping
     public Map<String, Object> overview() {
         requireOn();
-        List<Map<String, Object>> types = db.list("SELECT id, name, worth, deposit FROM container_types ORDER BY name");
+        List<Map<String, Object>> types = db.list("SELECT id, name, kind, size, unit, brand, worth, deposit FROM container_types ORDER BY kind, size, brand");
         for (Map<String, Object> t : types) {
             UUID id = Empties.uuid(t.get("id"));
             List<Map<String, Object>> products = db.list("""
@@ -88,7 +88,7 @@ public class EmptiesController {
         }
 
         List<Map<String, Object>> people = db.list("""
-                SELECT x.customer_id, x.container_id, c.name, c.phone, t.name AS container_name, t.worth, t.deposit AS usual_deposit,
+                SELECT x.customer_id, x.container_id, c.name, c.phone, t.name AS container_name, t.kind, t.size, t.unit, t.worth, t.deposit AS usual_deposit,
                        x.qty, x.deposit_held
                 FROM (SELECT customer_id, container_id, sum(qty) AS qty, sum(money) AS deposit_held FROM (
                           SELECT customer_id, container_id, qty, 0 AS money FROM container_moves WHERE place = 'CUSTOMER' AND customer_id IS NOT NULL
@@ -139,16 +139,16 @@ public class EmptiesController {
 
     // ---------------- containers and the products they belong to ----------------
 
+    /** "Add a size": kind, size, kg or litres, brand (gas), what one is worth and the usual deposit. */
     @PostMapping("/types")
     public Map<String, Object> addType(@RequestBody Map<String, Object> raw) {
         TenantContext.requireRole("MANAGER");
         requireOn();
-        Body b = new Body(raw);
-        String name = name(b);
-        if (db.find("SELECT id FROM container_types WHERE lower(name) = lower(:n)", "n", name).isPresent()) {
-            throw ApiException.conflict("You already have " + name);
+        Sized s = sized(new Body(raw));
+        if (same(s, null)) {
+            throw ApiException.conflict("You already have " + s.name());
         }
-        return Map.of("id", newType(name, notBelowZero(b, "worth"), notBelowZero(b, "deposit")));
+        return Map.of("id", empties.type(s.kind(), s.size(), s.unit(), s.brand(), s.worth(), s.deposit()));
     }
 
     @PutMapping("/types/{id}")
@@ -156,27 +156,46 @@ public class EmptiesController {
         TenantContext.requireRole("MANAGER");
         requireOn();
         type(id);
-        Body b = new Body(raw);
-        String name = name(b);
-        if (db.find("SELECT id FROM container_types WHERE lower(name) = lower(:n) AND id <> :id", "n", name, "id", id).isPresent()) {
-            throw ApiException.conflict("You already have " + name);
+        Sized s = sized(new Body(raw));
+        if (same(s, id)) {
+            throw ApiException.conflict("You already have " + s.name());
         }
-        db.exec("UPDATE container_types SET name = :n, worth = :w, deposit = :d WHERE id = :id",
-                "id", id, "n", name, "w", notBelowZero(b, "worth"), "d", notBelowZero(b, "deposit"));
+        db.exec("UPDATE container_types SET kind = :k, size = :s, unit = :u2, brand = :b, name = :n, worth = :w, deposit = :d WHERE id = :id",
+                "id", id, "k", s.kind(), "s", s.size(), "u2", s.unit(), "b", s.brand(), "n", s.name(), "w", s.worth(), "d", s.deposit());
         return Map.of("id", id);
     }
 
-    private UUID newType(String name, BigDecimal worth, BigDecimal deposit) {
-        return db.insert("INSERT INTO container_types (tenant_id, name, worth, deposit) VALUES (:t, :n, :w, :d) RETURNING id",
-                "n", name, "w", worth, "d", deposit);
+    record Sized(String kind, BigDecimal size, String unit, String brand, BigDecimal worth, BigDecimal deposit) {
+        String name() {
+            return Empties.nameOf(kind, size, unit, brand);
+        }
     }
 
-    private static String name(Body b) {
-        String name = b.str("name", "").trim();
-        if (name.isEmpty() || name.length() > 80) {
-            throw ApiException.bad("Give it a name of up to 80 letters, such as 6kg cylinder");
+    private static Sized sized(Body b) {
+        String kind = b.str("kind", "");
+        if (!List.of("CYLINDER", "BOTTLE", "JERRYCAN").contains(kind)) {
+            throw ApiException.bad("Choose gas cylinder, water bottle or jerrycan");
         }
-        return name;
+        BigDecimal size = b.num("size", null);
+        if (size == null || size.signum() <= 0 || size.compareTo(new BigDecimal("10000")) > 0) {
+            throw ApiException.bad("Type the size, such as 6 or 18.9");
+        }
+        String unit = b.str("unit", "CYLINDER".equals(kind) ? "kg" : "L");
+        if (!"kg".equals(unit) && !"L".equals(unit)) {
+            throw ApiException.bad("The size is in kg or L");
+        }
+        String brand = b.str("brand", "").trim();
+        if (brand.length() > 40) {
+            throw ApiException.bad("Keep the brand short");
+        }
+        return new Sized(kind, size.setScale(2, java.math.RoundingMode.HALF_UP), unit, brand, notBelowZero(b, "worth"), notBelowZero(b, "deposit"));
+    }
+
+    private boolean same(Sized s, UUID except) {
+        return db.find("""
+                SELECT id FROM container_types WHERE kind = :k AND size = :s AND unit = :u2 AND lower(brand) = lower(:b)
+                  AND (cast(:x as uuid) IS NULL OR id <> cast(:x as uuid))""",
+                "k", s.kind(), "s", s.size(), "u2", s.unit(), "b", s.brand(), "x", except).isPresent();
     }
 
     private static BigDecimal notBelowZero(Body b, String key) {
@@ -210,9 +229,10 @@ public class EmptiesController {
     }
 
     private static final Pattern GAS_SIZE = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*kg");
-    private static final Pattern WATER_SIZE = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*l\\b");
+    private static final Pattern WATER_SIZE = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*(?:l\\b|litre)");
+    static final List<String> BRANDS = List.of("K-Gas", "TotalEnergies", "Afrigas", "ProGas", "Hashi", "OLA", "Lake Gas", "Sea Gas", "Men Gas");
 
-    record Usual(UUID item, String container, String mode, BigDecimal worth) {
+    record Usual(UUID item, String kind, BigDecimal size, String unit, String brand, String mode, BigDecimal worth) {
     }
 
     /** Refill-shop products not yet linked, with the container and way each would usually have, read from their names. */
@@ -227,19 +247,25 @@ public class EmptiesController {
             Matcher kg = GAS_SIZE.matcher(n);
             Matcher litres = WATER_SIZE.matcher(n);
             if (all.contains("gas") && kg.find()) {
-                String container = kg.group(1) + "kg cylinder";
-                BigDecimal worth = new BigDecimal(Double.parseDouble(kg.group(1)) <= 6 ? "3000" : "5000");
+                BigDecimal size = new BigDecimal(kg.group(1));
+                String brand = BRANDS.stream().filter(x -> n.contains(x.toLowerCase())).findFirst().orElse("");
+                BigDecimal worth = new BigDecimal(size.doubleValue() <= 6 ? "3000" : "5000");
                 if (n.contains("refill")) {
-                    out.add(new Usual(id, container, "SWAP", worth));
+                    out.add(new Usual(id, "CYLINDER", size, "kg", brand, "SWAP", worth));
                 } else if (n.contains("cylinder with gas") || n.startsWith("new ") && n.contains("cylinder")) {
-                    out.add(new Usual(id, container, "NEW", worth));
+                    out.add(new Usual(id, "CYLINDER", size, "kg", brand, "NEW", worth));
                 }
-            } else if (n.contains("water") && litres.find() && new BigDecimal(litres.group(1)).compareTo(new BigDecimal("18")) >= 0) {
-                String container = litres.group(1) + "L bottle";
+            } else if ((all.contains("water") || n.contains("jerrycan")) && !n.contains("empty") && litres.find()) {
+                BigDecimal size = new BigDecimal(litres.group(1));
+                String kind = n.contains("jerrycan") ? "JERRYCAN" : "BOTTLE";
+                // Small bottles of drinking water are simply sold; only the big ones come back.
+                if (size.compareTo(new BigDecimal("5")) < 0) {
+                    continue;
+                }
                 if (n.startsWith("new ")) {
-                    out.add(new Usual(id, container, "NEW", new BigDecimal("500")));
+                    out.add(new Usual(id, kind, size, "L", "", "NEW", new BigDecimal("500")));
                 } else if (n.contains("refill")) {
-                    out.add(new Usual(id, container, "WAIT", new BigDecimal("500")));
+                    out.add(new Usual(id, kind, size, "L", "", "WAIT", new BigDecimal("500")));
                 }
             }
         }
@@ -253,10 +279,7 @@ public class EmptiesController {
         requireOn();
         List<Usual> usual = unlinkedUsualProducts();
         for (Usual u : usual) {
-            UUID type = db.value("SELECT id FROM container_types WHERE lower(name) = lower(:n)", UUID.class, "n", u.container());
-            if (type == null) {
-                type = newType(u.container(), u.worth(), BigDecimal.ZERO);
-            }
+            UUID type = empties.type(u.kind(), u.size(), u.unit(), u.brand(), u.worth(), BigDecimal.ZERO);
             db.exec("UPDATE items SET container_id = :c, container_mode = :m WHERE id = :id", "id", u.item(), "c", type, "m", u.mode());
         }
         return Map.of("linked", usual.size());
@@ -358,8 +381,13 @@ public class EmptiesController {
             return Map.of("ok", true);
         }
         held(id, customer, qty);
+        // They may hand back another brand's empty of the same size: that brand is what is now in the shop.
+        UUID as = b.has("broughtAs") ? UUID.fromString(b.str("broughtAs")) : id;
+        if (!as.equals(id) && !empties.sameSize(id, as)) {
+            throw ApiException.bad("Only an empty of the same size can be taken back. A different size stays on their name.");
+        }
         empties.move(id, "CUSTOMER", qty.negate(), "RETURNED", customer, null, null, null);
-        empties.move(id, "EMPTY", qty, "RETURNED", customer, null, null, null);
+        empties.move(as, "EMPTY", qty, "RETURNED", customer, null, null, null);
         payBack(id, customer, b.num("deposit", BigDecimal.ZERO), b.str("method", "CASH"), b.str("reference", null));
         return Map.of("ok", true);
     }

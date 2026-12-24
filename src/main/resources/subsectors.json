@@ -2665,9 +2665,11 @@
       "seed": {
         "needsOne": "Answer Yes to at least one: water, gas or cooking oil",
         "containers": [
-          {"name": "20L bottle", "worth": 500, "deposit": 0},
-          {"name": "6kg cylinder", "worth": 3000, "deposit": 0},
-          {"name": "13kg cylinder", "worth": 5000, "deposit": 0}
+          {"name": "20L bottle", "kind": "BOTTLE", "size": 20, "unit": "L", "worth": 500, "deposit": 0},
+          {"name": "10L bottle", "kind": "BOTTLE", "size": 10, "unit": "L", "worth": 300, "deposit": 0},
+          {"name": "5L bottle", "kind": "BOTTLE", "size": 5, "unit": "L", "worth": 150, "deposit": 0},
+          {"name": "6kg cylinder", "kind": "CYLINDER", "size": 6, "unit": "kg", "worth": 3000, "deposit": 0},
+          {"name": "13kg cylinder", "kind": "CYLINDER", "size": 13, "unit": "kg", "worth": 5000, "deposit": 0}
         ],
         "categories": [
           {
@@ -2686,6 +2688,8 @@
               },
               {
                 "name": "10L water refill",
+                "container": "10L bottle",
+                "containerMode": "WAIT",
                 "price": 80,
                 "cost": 8,
                 "kind": "PRODUCT",
@@ -2693,6 +2697,8 @@
               },
               {
                 "name": "5L water refill",
+                "container": "5L bottle",
+                "containerMode": "WAIT",
                 "price": 40,
                 "cost": 4,
                 "kind": "PRODUCT",

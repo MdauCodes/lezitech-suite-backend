@@ -20,6 +20,9 @@ import java.util.UUID;
 @Service
 public class SeedService {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.empties.Empties empties;
+
     private final Db db;
     private final PasswordEncoder encoder;
     private final com.lezitech.suite.rooms.StayService stays;
@@ -105,13 +108,10 @@ public class SeedService {
                         "options", i.has("options") ? i.get("options").toString() : "[]", "color", c.path("color").asText(null));
                 if (i.has("container")) {
                     String box = i.get("container").asText();
-                    UUID type = db.value("SELECT id FROM container_types WHERE name = :n", UUID.class, "n", box);
-                    if (type == null) {
-                        JsonNode t = java.util.stream.StreamSupport.stream(seed.path("containers").spliterator(), false)
-                                .filter(x -> box.equals(x.path("name").asText())).findFirst().orElseThrow();
-                        type = db.insert("INSERT INTO container_types (tenant_id, name, worth, deposit) VALUES (:t, :n, :w, :d) RETURNING id",
-                                "n", box, "w", new BigDecimal(t.path("worth").asText("0")), "d", new BigDecimal(t.path("deposit").asText("0")));
-                    }
+                    JsonNode t = java.util.stream.StreamSupport.stream(seed.path("containers").spliterator(), false)
+                            .filter(x -> box.equals(x.path("name").asText())).findFirst().orElseThrow();
+                    UUID type = empties.type(t.get("kind").asText(), new BigDecimal(t.get("size").asText()), t.get("unit").asText(), "",
+                            new BigDecimal(t.path("worth").asText("0")), new BigDecimal(t.path("deposit").asText("0")));
                     db.exec("UPDATE items SET container_id = :c, container_mode = :m WHERE id = :id", "id", itemId, "c", type,
                             "m", i.get("containerMode").asText());
                 }
