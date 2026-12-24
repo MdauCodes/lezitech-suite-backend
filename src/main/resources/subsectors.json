@@ -2575,6 +2575,7 @@
               },
               {
                 "name": "LPG gas refill 13kg",
+                "tax": 0,
                 "price": 2900,
                 "cost": 2550,
                 "stock": 15,
@@ -2705,6 +2706,7 @@
             "items": [
               {
                 "name": "6kg gas refill",
+                "tax": 0,
                 "price": 1500,
                 "cost": 1300,
                 "stock": 30,
@@ -2712,6 +2714,7 @@
               },
               {
                 "name": "13kg gas refill",
+                "tax": 0,
                 "price": 3400,
                 "cost": 3000,
                 "stock": 20,

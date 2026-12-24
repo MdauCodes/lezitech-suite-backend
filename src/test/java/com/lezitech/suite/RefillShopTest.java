@@ -219,6 +219,43 @@ class RefillShopTest extends IntegrationTest {
         }
     }
 
+    /** Cooking gas is zero-rated (VAT Act, Second Schedule para 27): refills carry 0% and reach eTIMS in band C. */
+    @Test
+    void gasRefillsAreZeroRatedAndEtimsGetsBandC() {
+        owner = token(signup(Map.of("water", true, "gas", true, "oil", false), true).body());
+        post("/shifts/open", owner, Map.of("openingCash", 0));
+        for (String zero : List.of("6kg gas refill", "13kg gas refill")) {
+            assertThat(item(owner, zero).get("taxRate").decimalValue()).as(zero).isZero();
+        }
+        for (String sixteen : List.of("New 6kg cylinder with gas", "Gas regulator", "20L water refill")) {
+            assertThat(item(owner, sixteen).get("taxRate").decimalValue()).as(sixteen).isEqualByComparingTo("16");
+        }
+        assertThat(call("PUT", "/settings", owner, Map.of("settings", Map.of("kraPin", "P051234567X"))).status()).isEqualTo(200);
+        List<EtimsClient.Invoice> sent = new ArrayList<>();
+        StubEtimsClient stub = new StubEtimsClient();
+        etims.useClient(new EtimsClient() {
+            @Override
+            public Signed sign(Invoice invoice) {
+                sent.add(invoice);
+                return stub.sign(invoice);
+            }
+
+            @Override
+            public String name() {
+                return "capture";
+            }
+        });
+        try {
+            Res sale = post("/orders", owner, Map.of("lines", line(item(owner, "6kg gas refill").get("id").asText(), 1),
+                    "payments", List.of(Map.of("method", "CASH", "amount", 1500))));
+            assertThat(total(sale)).isEqualByComparingTo("1500");
+            assertThat(sent.get(0).lines().get(0).taxBand()).isEqualTo("C");
+            assertThat(sent.get(0).tax()).isZero();
+        } finally {
+            etims.useClient(stub);
+        }
+    }
+
     /** The ready-made list: water refills are not counted, loose oil comes in by the litre with the count typed. */
     @Test
     void readyListRowsComeInReadyToSell() {
