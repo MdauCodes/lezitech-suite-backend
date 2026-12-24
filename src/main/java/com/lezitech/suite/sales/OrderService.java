@@ -1070,6 +1070,12 @@ public class OrderService {
                 WHERE l.order_id = :id ORDER BY l.course, l.created_at""", "id", orderId));
         o.put("payments", db.list("SELECT * FROM payments WHERE order_id = :id ORDER BY created_at", "id", orderId));
         // Deposits are not payments: shown beside the sale, never counted in it.
+        Map<String, Object> toCollect = "OPEN".equals(o.get("status")) ? empties.depositToCollect(orderId)
+                : Map.of("cash", BigDecimal.ZERO, "mpesa", BigDecimal.ZERO, "lines", Map.of());
+        o.put("depositToCollect", Map.of("cash", toCollect.get("cash"), "mpesa", toCollect.get("mpesa")));
+        for (Map<String, Object> line : (List<Map<String, Object>>) o.get("lines")) {
+            line.put("depositToCollect", ((Map<?, ?>) toCollect.get("lines")).get(String.valueOf(line.get("id"))));
+        }
         o.put("depositHeld", empties.depositHeld(orderId));
         o.put("deposits", db.list("SELECT kind, amount, method, reference, created_at FROM container_deposits WHERE order_id = :id ORDER BY created_at", "id", orderId));
         o.put("needsAgeCheck", "OPEN".equals(o.get("status")) && needsAgeCheck(orderId));

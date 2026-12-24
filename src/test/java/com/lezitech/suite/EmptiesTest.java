@@ -442,6 +442,103 @@ class EmptiesTest extends IntegrationTest {
         assertThat(ok(get("/empties", staff(owner, "STOREKEEPER"))).at("/people/0/phone").isNull()).isTrue();
     }
 
+    // ---------------- the server says what deposit to collect ----------------
+
+    private JsonNode savedBill(int qty, int deposit) {
+        Map<String, Object> body = sale(qty, 0, qty, deposit, "CASH", 0);
+        body.remove("payments");
+        return ok(post("/orders", owner, body));
+    }
+
+    private Res payBill(JsonNode bill, String who, int amount, Object shown) {
+        return post("/orders/" + bill.get("id").asText() + "/pay", who,
+                Map.of("payments", List.of(Map.of("method", "CASH", "amount", amount)), "depositShown", shown));
+    }
+
+    @Test
+    void loweringASavedBillLowersTheDepositThePageMustCollect() {
+        shop();
+        JsonNode bill = savedBill(2, 3000);
+        String id = bill.get("id").asText();
+        ok(call("PATCH", "/orders/" + id + "/lines/" + bill.at("/lines/0/id").asText(), owner, Map.of("qty", 1, "reason", "Only one")));
+        JsonNode now = ok(get("/orders/" + id, owner));
+        assertThat(num(now.at("/depositToCollect/cash"))).isEqualByComparingTo("1500");
+        assertThat(num(now.at("/lines/0/depositToCollect"))).isEqualByComparingTo("1500");
+        Res stale = payBill(bill, owner, 1500, 3000);
+        assertThat(stale.status()).isEqualTo(409);
+        assertThat(stale.body().toString()).contains("The deposit changed to KES 1,500. Check the total and take payment again");
+        assertThat(num(till().get("depositsTaken"))).isZero();
+        ok(payBill(bill, owner, 1500, 1500));
+        assertThat(num(till().get("depositsTaken"))).isEqualByComparingTo("1500");
+    }
+
+    @Test
+    void lendingAnotherOnASavedBillKeepsTheFirstDeposit() {
+        shop();
+        JsonNode bill = savedBill(1, 1500);
+        String id = bill.get("id").asText();
+        String refill = id("6kg gas refill");
+        JsonNode more = ok(post("/orders/" + id + "/lines", owner, Map.of("lines", line(refill, 1))));
+        String second = more.at("/lines/1/id").asText();
+        ok(post("/orders/" + id + "/pay", owner, Map.of("payments", List.of(Map.of("method", "CASH", "amount", 3000)), "depositShown", 3000,
+                "empties", Map.of("customer", JANE, "lines", List.of(Map.of("itemId", refill, "lineId", second, "lent", 1)),
+                        "deposits", List.of(Map.of("containerId", type("6kg cylinder"), "amount", 1500, "method", "CASH"))))));
+        assertThat(num(till().get("depositsTaken"))).isEqualByComparingTo("3000");
+    }
+
+    @Test
+    void aPartPaymentBooksTheDepositOnceWhenItIsTaken() {
+        shop();
+        JsonNode bill = savedBill(1, 1500);
+        JsonNode part = ok(payBill(bill, owner, 500, 1500));
+        assertThat(num(till().get("depositsTaken"))).isEqualByComparingTo("1500");
+        assertThat(num(part.at("/depositToCollect/cash"))).isZero();
+        ok(payBill(bill, owner, 1000, 0));
+        assertThat(num(till().get("depositsTaken"))).isEqualByComparingTo("1500");
+    }
+
+    @Test
+    void aDepositFollowsTheSameTillAsTheCashPayment() {
+        shop();
+        String cashier = staff(owner, "CASHIER");
+        String theirs = ok(post("/shifts/open", cashier, Map.of("openingCash", 100))).get("id").asText();
+        Map<String, Object> body = sale(1, 0, 1, 1500, "CASH", 0);
+        body.remove("payments");
+        JsonNode bill = ok(post("/orders", cashier, body));
+        String manager = staff(owner, "MANAGER");
+        ok(payBill(bill, manager, 1500, 1500));
+        assertThat(num(ok(get("/shifts/" + theirs, owner)).get("depositsTaken"))).isZero();
+    }
+
+    @Test
+    void anOfflineSaleWithAnotherDepositTotalIsSavedAndNoted() {
+        shop();
+        Map<String, Object> body = sale(1, 0, 1, 1500, "CASH", 1500);
+        body.put("offlineAt", java.time.Instant.now().minusSeconds(60).toString());
+        body.put("depositShown", 3000);
+        ok(post("/orders", owner, body));
+        assertThat(get("/activity", owner).body().toString()).contains("EMPTIES_DEPOSIT_CHANGED");
+    }
+
+    @Test
+    void aRefundTakesTheEmptyOffTheBranchThatReceivedIt() {
+        shop();
+        String six = type("6kg cylinder");
+        String main = get("/branches", owner).at("/branches/0/id").asText();
+        String west = ok(post("/branches", owner, Map.of("name", "Westlands"))).get("id").asText();
+        String cashier = staff(owner, "CASHIER");
+        String userId = get("/auth/me", cashier).at("/user/id").asText();
+        ok(post("/branches/assign", owner, Map.of("userId", userId, "locationId", west)));
+        ok(post("/shifts/open", cashier, Map.of("openingCash", 5000)));
+        ok(post("/empties/count", owner, Map.of("containerId", six, "empties", 2, "locationId", main)));
+        String sold = ok(post("/orders", owner, sale(1, 0, 1, 1500, "CASH", 1500))).get("id").asText();
+        ok(post("/empties/return", cashier, Map.of("containerId", six, "customerId", person().get("customerId").asText(), "qty", 1)));
+        ok(post("/orders/" + sold + "/refund", owner, Map.of("reason", "Leak")));
+        assertThat(text("SELECT l.name || ' ' || sum(m.qty)::int FROM container_moves m JOIN locations l ON l.id = m.location_id "
+                + "WHERE m.place = 'EMPTY' AND l.name = 'Westlands' GROUP BY l.name")).isEqualTo("Westlands 0");
+        assertThat(num(typeRow("6kg cylinder").get("empty"))).isEqualByComparingTo("2");
+    }
+
     private String text(String sql) {
         String tenant = ok(get("/auth/me", owner)).at("/tenant/id").asText();
         return new org.springframework.transaction.support.TransactionTemplate(txm).execute(st -> {

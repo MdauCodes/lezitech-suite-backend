@@ -91,6 +91,9 @@ public class OrderController {
         orders.bindKey(b, "sale", id);
         // Empties: answers wait on the lines until the sale closes; a deposit is recorded in the same transaction.
         empties.answers(id, b);
+        if (!b.list("payments").isEmpty()) {
+            empties.collect(id, b);
+        }
         if (b.has("ageConfirm")) {
             // The till already asked "is the customer 18 or older?" (the sale may be saved first for an M-Pesa prompt).
             orders.confirmAge(id, new Body(b.map("ageConfirm")).bool("idChecked", false));
@@ -313,6 +316,9 @@ public class OrderController {
         }
         orders.bindKey(b, "pay", id);
         empties.answers(id, b);
+        if (!b.list("payments").isEmpty()) {
+            empties.collect(id, b);
+        }
         return orders.pay(id, b);
     }
 

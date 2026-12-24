@@ -94,6 +94,7 @@ public final class AuditLabels {
         b("EMPTIES_OTHER_BRAND", "Another brand's empty cylinder taken");
         b("EMPTIES_CORRECTED", "Containers with a customer corrected");
         b("EMPTIES_OTHER_PLACE", "Returned at another branch");
+        b("EMPTIES_DEPOSIT_CHANGED", "Deposit differed on a sale made without internet");
         b("CASH_SHORT", "Cash short at close");
         b("CASH_OVER", "Cash over at close");
         b("TILL_CHECKED", "Till checked and locked");
