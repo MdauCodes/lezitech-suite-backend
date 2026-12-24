@@ -302,6 +302,37 @@ class EmptiesTest extends IntegrationTest {
     }
 
     @Test
+    void aSerialBelongsToOneCylinderNotToAllThatWereLent() {
+        shop();
+        String refill = id("6kg gas refill");
+        String six = type("6kg cylinder");
+        ok(post("/orders", owner, Map.of("lines", line(refill, 2), "payments", List.of(Map.of("method", "CASH", "amount", 3000)),
+                "empties", Map.of("customer", JANE, "lines", List.of(Map.of("itemId", refill, "lent", 2, "serial", "KG-001"))))));
+        Map<String, Object> one = Map.of("containerId", six, "customerId", person().get("customerId").asText(), "qty", 1, "serial", "KG-001");
+        assertThat(ok(post("/empties/return", owner, one)).has("warning")).isFalse();
+        assertThat(person().at("/serials")).isEmpty();
+        assertThat(ok(post("/empties/return", owner, Map.of("containerId", six, "customerId", person().get("customerId").asText(),
+                "qty", 1, "serial", "KG-002"))).has("warning")).isFalse();
+    }
+
+    @Test
+    void twoLinesOfOneContainerKeepEachDepositItsOwnWay() {
+        shop();
+        String first = id("6kg gas refill");
+        String other = ok(post("/items", owner, Map.of("name", "6kg gas refill, delivered", "price", 1700, "trackStock", false))).get("id").asText();
+        String six = type("6kg cylinder");
+        ok(post("/empties/link", owner, Map.of("itemId", other, "containerId", six, "mode", "SWAP")));
+        ok(post("/orders", owner, Map.of("lines", List.of(Map.of("itemId", first, "qty", 1), Map.of("itemId", other, "qty", 1)),
+                "payments", List.of(Map.of("method", "CASH", "amount", 3200)),
+                "empties", Map.of("customer", JANE,
+                        "lines", List.of(Map.of("itemId", first, "lent", 1), Map.of("itemId", other, "lent", 1)),
+                        "deposits", List.of(Map.of("containerId", six, "amount", 1500, "method", "CASH"),
+                                Map.of("containerId", six, "amount", 1000, "method", "MPESA", "reference", "SKJ3H5T2PQ"))))));
+        assertThat(num(till().get("depositsTaken"))).isEqualByComparingTo("1500");
+        assertThat(num(till().get("mpesaDepositsTaken"))).isEqualByComparingTo("1000");
+    }
+
+    @Test
     void anotherBrandIsNotTakenBackUntilTheShopSaysTheOwnersAgreed() {
         shop();
         String kgas = add("CYLINDER", 13, "K-Gas");

@@ -185,50 +185,66 @@ public class Empties {
 
     /** A deposit goes on the lent line of its container and waits there for the sale to be paid or closed. */
     private void holdDeposits(UUID orderId, Body e, boolean offline, boolean paying) {
-        Map<UUID, BigDecimal> wanted = new LinkedHashMap<>();
-        Map<UUID, Body> how = new LinkedHashMap<>();
+        // One entry per container and way of paying: cash and M-Pesa are never added together.
+        Map<String, BigDecimal> wanted = new LinkedHashMap<>();
+        Map<String, Body> how = new LinkedHashMap<>();
+        Map<UUID, BigDecimal> perContainer = new LinkedHashMap<>();
         for (Body d : bodies(e.raw("deposits"))) {
             BigDecimal amount = money(d.raw("amount"));
             UUID container = uuid(d.raw("containerId"));
             if (amount.signum() > 0 && container != null) {
-                wanted.merge(container, amount, BigDecimal::add);
-                how.put(container, d);
+                String key = container + " " + ("MPESA".equalsIgnoreCase(String.valueOf(d.raw("method"))) ? "MPESA" : "CASH");
+                wanted.merge(key, amount, BigDecimal::add);
+                how.put(key, d);
+                perContainer.merge(container, amount, BigDecimal::add);
             }
         }
-        for (Map.Entry<UUID, BigDecimal> w : wanted.entrySet()) {
-            List<Map<String, Object>> lines = db.list("""
+        Map<UUID, List<Map<String, Object>>> lines = new LinkedHashMap<>();
+        for (Map.Entry<UUID, BigDecimal> w : perContainer.entrySet()) {
+            List<Map<String, Object>> lent = db.list("""
                     SELECT l.id, l.empties_lent, t.kind, t.size, t.unit FROM order_lines l JOIN items i ON i.id = l.item_id
                     JOIN container_types t ON t.id = i.container_id
                     WHERE l.order_id = :o AND i.container_id = :c AND l.empties_lent > 0 ORDER BY l.created_at, l.id""",
                     "o", orderId, "c", w.getKey());
-            if (lines.isEmpty()) {
+            if (lent.isEmpty()) {
                 continue;
             }
-            BigDecimal lent = lines.stream().map(l -> (BigDecimal) l.get("emptiesLent")).reduce(BigDecimal.ZERO, BigDecimal::add);
-            BigDecimal amount = w.getValue();
-            BigDecimal size = (BigDecimal) lines.get(0).get("size");
-            BigDecimal limit = depositLimit((String) lines.get(0).get("kind"), size, (String) lines.get(0).get("unit"));
-            if (limit != null && amount.compareTo(limit.multiply(lent)) > 0) {
+            BigDecimal count = lent.stream().map(l -> (BigDecimal) l.get("emptiesLent")).reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal size = (BigDecimal) lent.get(0).get("size");
+            BigDecimal limit = depositLimit((String) lent.get(0).get("kind"), size, (String) lent.get(0).get("unit"));
+            if (limit != null && w.getValue().compareTo(limit.multiply(count)) > 0) {
                 String said = overLimit(plain(size) + "kg", limit);
                 if (!offline) {
                     throw ApiException.bad(said);
                 }
                 // The money is already in the drawer: keep the sale and say so.
-                activity.record("EMPTIES_OVER_LIMIT", ActivityLog.CONCERN, "A sale made without internet took KES " + plain(amount)
-                        + " deposit. " + said, orderId, null, amount, null, Map.of("container", w.getKey().toString()));
+                activity.record("EMPTIES_OVER_LIMIT", ActivityLog.CONCERN, "A sale made without internet took KES " + plain(w.getValue())
+                        + " deposit. " + said, orderId, null, w.getValue(), null, Map.of("container", w.getKey().toString()));
             }
-            Body d = how.get(w.getKey());
-            String method = "MPESA".equalsIgnoreCase(String.valueOf(d.raw("method"))) ? "MPESA" : "CASH";
+            lines.put(w.getKey(), new java.util.ArrayList<>(lent));
+            db.exec("""
+                    UPDATE order_lines l SET empties_deposit = NULL, empties_deposit_method = NULL, empties_deposit_ref = NULL
+                    FROM items i WHERE i.id = l.item_id AND l.order_id = :o AND i.container_id = :c""", "o", orderId, "c", w.getKey());
+        }
+        for (Map.Entry<String, BigDecimal> w : wanted.entrySet()) {
+            UUID container = UUID.fromString(w.getKey().substring(0, 36));
+            String method = w.getKey().substring(37);
+            List<Map<String, Object>> free = lines.get(container);
+            if (free == null) {
+                continue;
+            }
+            // Each way of paying sits on its own lent line.
+            if (free.isEmpty()) {
+                throw ApiException.bad("Take the whole deposit for that cylinder or bottle one way: cash or M-Pesa");
+            }
             // Cash has to land in somebody's till count.
             if ("CASH".equals(method) && paying && !offline) {
                 tills.requireOpenTill();
             }
+            Body d = how.get(w.getKey());
             String ref = d.raw("reference") == null ? null : clip(String.valueOf(d.raw("reference")).trim(), 60);
-            db.exec("""
-                    UPDATE order_lines l SET empties_deposit = NULL, empties_deposit_method = NULL, empties_deposit_ref = NULL
-                    FROM items i WHERE i.id = l.item_id AND l.order_id = :o AND i.container_id = :c""", "o", orderId, "c", w.getKey());
             db.exec("UPDATE order_lines SET empties_deposit = :a, empties_deposit_method = :m, empties_deposit_ref = :r WHERE id = :id",
-                    "id", lines.get(0).get("id"), "a", amount, "m", method, "r", ref == null || ref.isEmpty() ? null : ref);
+                    "id", free.remove(0).get("id"), "a", w.getValue(), "m", method, "r", ref == null || ref.isEmpty() ? null : ref);
         }
     }
 
@@ -257,6 +273,12 @@ public class Empties {
 
     void move(UUID container, String place, BigDecimal qty, String reason, UUID customer, UUID order, BigDecimal worth, String note,
               UUID location, UUID from, String serial, String returnedBy) {
+        // A serial number belongs to one cylinder, not to every one lent with it.
+        if (serial != null && "CUSTOMER".equals(place) && qty.compareTo(BigDecimal.ONE) > 0) {
+            move(container, place, BigDecimal.ONE, reason, customer, order, worth, note, location, from, serial, returnedBy);
+            move(container, place, qty.subtract(BigDecimal.ONE), reason, customer, order, null, note, location, from, null, returnedBy);
+            return;
+        }
         db.exec("""
                 INSERT INTO container_moves (tenant_id, container_id, place, qty, reason, customer_id, order_id, worth, note,
                                              location_id, from_location_id, serial, returned_by, user_id, user_name)
