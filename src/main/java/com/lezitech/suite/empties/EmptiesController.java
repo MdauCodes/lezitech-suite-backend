@@ -79,7 +79,9 @@ public class EmptiesController {
             boolean counted = counted(id);
             BigDecimal empty = counted ? sum(id, "EMPTY").max(BigDecimal.ZERO) : null;
             BigDecimal out = sum(id, "CUSTOMER").max(BigDecimal.ZERO);
-            BigDecimal withCustomers = out.signum() > 0 || counted ? out : null;
+            // Once one has gone out, "none with customers" is known and shows as 0.
+            BigDecimal withCustomers = counted || db.value("SELECT count(*) FROM container_moves WHERE container_id = :c AND place = 'CUSTOMER'",
+                    Long.class, "c", id) > 0 ? out : null;
             t.put("products", products);
             t.put("full", full);
             t.put("empty", empty);

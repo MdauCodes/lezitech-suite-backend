@@ -245,6 +245,16 @@ class EmptiesTest extends IntegrationTest {
     }
 
     @Test
+    void afterTheLastOneComesBackAnUncountedTypeShowsNoneWithCustomers() {
+        shop();
+        String six = type("6kg cylinder");
+        ok(post("/orders", owner, sale(1, 0, 1, 0, "CASH", 1500)));
+        ok(post("/empties/return", owner, Map.of("containerId", six, "customerId", person().get("customerId").asText(), "qty", 1)));
+        assertThat(num(typeRow("6kg cylinder").get("withCustomers"))).isZero();
+        assertThat(typeRow("6kg cylinder").get("empty").isNull()).isTrue();
+    }
+
+    @Test
     void aCancelledUnpaidBillGivesItsDepositBack() {
         shop();
         Map<String, Object> body = sale(1, 0, 1, 2000, "CASH", 0);
