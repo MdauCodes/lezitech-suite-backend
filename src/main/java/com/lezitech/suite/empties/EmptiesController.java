@@ -146,7 +146,8 @@ public class EmptiesController {
                 FROM (SELECT customer_id, container_id, sum(qty) AS qty, sum(money) AS deposit_held FROM (
                           SELECT customer_id, container_id, qty, 0 AS money FROM container_moves WHERE place = 'CUSTOMER' AND customer_id IS NOT NULL
                           UNION ALL
-                          SELECT customer_id, container_id, 0, amount FROM container_deposits WHERE customer_id IS NOT NULL AND container_id IS NOT NULL
+                          SELECT k.customer_id, k.container_id, 0, k.amount FROM container_deposits k LEFT JOIN orders o ON o.id = k.order_id
+                          WHERE k.customer_id IS NOT NULL AND k.container_id IS NOT NULL AND o.status IS DISTINCT FROM 'OPEN'
                       ) u GROUP BY customer_id, container_id) x
                 JOIN customers c ON c.id = x.customer_id JOIN container_types t ON t.id = x.container_id
                 WHERE x.qty > 0 OR x.deposit_held > 0
@@ -631,6 +632,17 @@ public class EmptiesController {
         if (b.has("orderId")) {
             UUID order = UUID.fromString(b.str("orderId"));
             String status = db.one("Order", "SELECT status FROM orders WHERE id = :id FOR UPDATE", "id", order).get("status").toString();
+            // Only what is over: the bill now has fewer lent than the deposit was taken for.
+            if (b.bool("extra", false)) {
+                if (!empties.first(b)) {
+                    return Map.of("ok", true);
+                }
+                BigDecimal went = empties.giveBackExtra(order);
+                if (went.signum() == 0) {
+                    throw ApiException.conflict("There is no extra deposit to give back on this bill");
+                }
+                return Map.of("amount", went);
+            }
             if (!"REFUNDED".equals(status) && !"VOID".equals(status)) {
                 throw ApiException.bad("A deposit goes back when the cylinder or bottle comes back, or when its sale is refunded or cancelled");
             }

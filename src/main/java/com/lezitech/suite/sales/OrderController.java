@@ -91,7 +91,7 @@ public class OrderController {
         orders.bindKey(b, "sale", id);
         // Empties: answers wait on the lines until the sale closes; a deposit is recorded in the same transaction.
         empties.answers(id, b);
-        if (!b.list("payments").isEmpty()) {
+        if (takesMoney(b)) {
             empties.collect(id, b);
         }
         if (b.has("ageConfirm")) {
@@ -107,6 +107,11 @@ public class OrderController {
             return again;
         }
         return out;
+    }
+
+    /** Sale money, or a deposit on its own (someone leaving only that for now). */
+    private static boolean takesMoney(Body b) {
+        return !b.list("payments").isEmpty() || b.num("depositShown", java.math.BigDecimal.ZERO).signum() > 0;
     }
 
     @PostMapping("/{id}/lines")
@@ -316,7 +321,7 @@ public class OrderController {
         }
         orders.bindKey(b, "pay", id);
         empties.answers(id, b);
-        if (!b.list("payments").isEmpty()) {
+        if (takesMoney(b)) {
             empties.collect(id, b);
         }
         return orders.pay(id, b);

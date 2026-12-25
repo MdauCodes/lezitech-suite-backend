@@ -539,6 +539,78 @@ class EmptiesTest extends IntegrationTest {
         assertThat(num(typeRow("6kg cylinder").get("empty"))).isEqualByComparingTo("2");
     }
 
+    @Test
+    void aPaymentOfOnlyTheDepositIsBookedOnce() {
+        shop();
+        JsonNode bill = savedBill(1, 1500);
+        String id = bill.get("id").asText();
+        ok(post("/orders/" + id + "/pay", owner, Map.of("payments", List.of(), "depositShown", 1500)));
+        assertThat(num(till().get("depositsTaken"))).isEqualByComparingTo("1500");
+        JsonNode now = ok(get("/orders/" + id, owner));
+        assertThat(now.get("status").asText()).isEqualTo("OPEN");
+        assertThat(num(now.at("/depositToCollect/cash"))).isZero();
+        ok(payBill(bill, owner, 1500, 0));
+        assertThat(num(till().get("depositsTaken"))).isEqualByComparingTo("1500");
+        Map<String, Object> body = sale(1, 0, 1, 1500, "CASH", 0);
+        body.put("payments", List.of());
+        body.put("depositShown", 1500);
+        ok(post("/orders", owner, body));
+        assertThat(num(till().get("depositsTaken"))).isEqualByComparingTo("3000");
+    }
+
+    @Test
+    void aDepositOnAnOpenBillIsNotPaidOutByAReturn() {
+        shop();
+        String six = type("6kg cylinder");
+        ok(post("/orders", owner, sale(1, 0, 1, 1500, "CASH", 1500)));
+        String jane = person().get("customerId").asText();
+        ok(payBill(savedBill(1, 1500), owner, 500, 1500));
+        assertThat(num(person().get("depositHeld"))).isEqualByComparingTo("1500");
+        assertThat(post("/empties/deposits/back", owner, Map.of("containerId", six, "customerId", jane, "amount", 3000, "reason", "Asked"))
+                .status()).isEqualTo(400);
+        ok(post("/empties/return", owner, Map.of("containerId", six, "customerId", jane, "qty", 1)));
+        assertThat(num(till().get("depositsBack"))).isEqualByComparingTo("1500");
+        assertThat(post("/empties/deposits/back", owner, Map.of("containerId", six, "customerId", jane, "amount", 1500, "reason", "Asked"))
+                .status()).isEqualTo(400);
+    }
+
+    @Test
+    void refundingTwoReturnedSalesTakesBothEmptiesOut() {
+        shop();
+        String six = type("6kg cylinder");
+        ok(post("/empties/count", owner, Map.of("containerId", six, "empties", 4)));
+        java.util.List<String> sales = new java.util.ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            sales.add(ok(post("/orders", owner, sale(1, 0, 1, 1500, "CASH", 1500))).get("id").asText());
+            ok(post("/empties/return", owner, Map.of("containerId", six, "customerId", person().get("customerId").asText(), "qty", 1)));
+        }
+        for (String sale : sales) {
+            ok(post("/orders/" + sale + "/refund", owner, Map.of("reason", "Leak")));
+        }
+        assertThat(num(typeRow("6kg cylinder").get("empty"))).isEqualByComparingTo("4");
+    }
+
+    @Test
+    void aDepositForMoreThanIsNowOnTheBillIsGivenBackByAButton() {
+        shop();
+        JsonNode bill = savedBill(2, 3000);
+        String id = bill.get("id").asText();
+        ok(payBill(bill, owner, 500, 3000));
+        assertThat(num(ok(get("/orders/" + id, owner)).get("depositToGiveBack"))).isZero();
+        ok(call("PATCH", "/orders/" + id + "/lines/" + bill.at("/lines/0/id").asText(), owner, Map.of("qty", 1, "reason", "Only one")));
+        assertThat(num(ok(get("/orders/" + id, owner)).get("depositToGiveBack"))).isEqualByComparingTo("1500");
+        assertThat(num(ok(post("/empties/deposits/back", owner, Map.of("orderId", id, "extra", true))).get("amount"))).isEqualByComparingTo("1500");
+        assertThat(num(till().get("depositsBack"))).isEqualByComparingTo("1500");
+        assertThat(num(ok(get("/orders/" + id, owner)).get("depositToGiveBack"))).isZero();
+        assertThat(post("/empties/deposits/back", owner, Map.of("orderId", id, "extra", true)).status()).isEqualTo(409);
+        assertThat(get("/activity", owner).body().toString()).contains("EMPTIES_DEPOSIT_BACK");
+        // The line taken off altogether: all that is left of its deposit goes back.
+        String hose = ok(post("/items", owner, Map.of("name", "Hose", "price", 900, "trackStock", false))).get("id").asText();
+        ok(post("/orders/" + id + "/lines", owner, Map.of("lines", line(hose, 1))));
+        ok(call("PATCH", "/orders/" + id + "/lines/" + bill.at("/lines/0/id").asText(), owner, Map.of("qty", 0, "reason", "Not taken")));
+        assertThat(num(ok(get("/orders/" + id, owner)).get("depositToGiveBack"))).isEqualByComparingTo("1500");
+    }
+
     private String text(String sql) {
         String tenant = ok(get("/auth/me", owner)).at("/tenant/id").asText();
         return new org.springframework.transaction.support.TransactionTemplate(txm).execute(st -> {

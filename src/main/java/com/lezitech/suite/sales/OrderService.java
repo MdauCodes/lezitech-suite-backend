@@ -1072,6 +1072,7 @@ public class OrderService {
         // Deposits are not payments: shown beside the sale, never counted in it.
         Map<String, Object> toCollect = "OPEN".equals(o.get("status")) ? empties.depositToCollect(orderId)
                 : Map.of("cash", BigDecimal.ZERO, "mpesa", BigDecimal.ZERO, "lines", Map.of());
+        o.put("depositToGiveBack", empties.depositToGiveBack(orderId));
         o.put("depositToCollect", Map.of("cash", toCollect.get("cash"), "mpesa", toCollect.get("mpesa")));
         for (Map<String, Object> line : (List<Map<String, Object>>) o.get("lines")) {
             line.put("depositToCollect", ((Map<?, ?>) toCollect.get("lines")).get(String.valueOf(line.get("id"))));

@@ -357,6 +357,10 @@ public class Empties {
                         + plain(money(payment.raw("depositShown"))) + ". " + said, orderId, null, mine, null, Map.of());
             }
         }
+        // A deposit paid on its own still has to land in somebody's till count.
+        if (!payment.has("offlineAt") && waiting.stream().anyMatch(l -> !"MPESA".equals(l.get("emptiesDepositMethod")))) {
+            tills.requireOpenTill();
+        }
         UUID place = order.get("locationId") == null ? stock.defaultLocation() : uuid(order.get("locationId"));
         for (Map<String, Object> l : waiting) {
             take(orderId, l, cut(l), place, null);
@@ -488,9 +492,8 @@ public class Empties {
                         SELECT container_id, location_id, sum(qty) AS qty FROM container_moves
                         WHERE customer_id = :cust AND place = 'EMPTY' AND reason IN ('RETURNED', 'REVERSED')
                           AND from_location_id = cast(:from as uuid)
-                          AND created_at >= (SELECT min(created_at) FROM container_moves WHERE order_id = :o AND container_id = :c)
                         GROUP BY container_id, location_id HAVING sum(qty) > 0 ORDER BY max(created_at) DESC""",
-                        "c", container, "cust", customer, "o", orderId, "from", place)) {
+                        "cust", customer, "from", place)) {
                     UUID as = uuid(r.get("containerId"));
                     BigDecimal n = remove.min((BigDecimal) r.get("qty"));
                     if (n.signum() > 0 && sameSize(container, as)) {
@@ -530,10 +533,63 @@ public class Empties {
         db.one("Customer", "SELECT id FROM customers WHERE id = :id FOR UPDATE", "id", customer);
     }
 
-    /** What is still held for this customer and container, cash and M-Pesa together. */
+    /**
+     * What is still held for this customer and container, cash and M-Pesa together. A deposit on a bill still open
+     * belongs to that bill: it counts only when the bill itself is named.
+     */
     BigDecimal netDeposit(UUID container, UUID customer) {
-        return db.value("SELECT coalesce(sum(amount), 0) FROM container_deposits WHERE container_id = :c AND customer_id = :cust",
-                BigDecimal.class, "c", container, "cust", customer).max(BigDecimal.ZERO);
+        return netDeposit(container, customer, null);
+    }
+
+    private BigDecimal netDeposit(UUID container, UUID customer, UUID order) {
+        return db.value("""
+                SELECT coalesce(sum(k.amount), 0) FROM container_deposits k LEFT JOIN orders o ON o.id = k.order_id
+                WHERE k.container_id = :c AND k.customer_id = :cust
+                  AND CASE WHEN cast(:o as uuid) IS NULL THEN o.status IS DISTINCT FROM 'OPEN' ELSE k.order_id = cast(:o as uuid) END""",
+                BigDecimal.class, "c", container, "cust", customer, "o", order).max(BigDecimal.ZERO);
+    }
+
+    /**
+     * Deposit booked on an open bill for more than its lines now hold (a quantity lowered, a line taken off): by
+     * container, customer and the way it was paid.
+     */
+    private List<Map<String, Object>> extra(UUID orderId) {
+        Map<String, Map<String, Object>> by = new LinkedHashMap<>();
+        for (Map<String, Object> k : db.list("""
+                SELECT k.container_id, k.customer_id, k.method, k.kind, k.amount, l.id AS line_id, l.empties_lent, l.empties_deposit,
+                       l.qty * coalesce(l.pack_size, 1) AS qty
+                FROM container_deposits k JOIN orders o ON o.id = k.order_id LEFT JOIN order_lines l ON l.id = k.order_line_id
+                WHERE k.order_id = :o AND o.status = 'OPEN' AND k.method <> 'NONE' AND k.customer_id IS NOT NULL""", "o", orderId)) {
+            Map<String, Object> sum = by.computeIfAbsent(k.get("containerId") + " " + k.get("customerId") + " " + k.get("method"), x -> {
+                Map<String, Object> m = new LinkedHashMap<>(k);
+                m.put("amount", BigDecimal.ZERO);
+                return m;
+            });
+            BigDecimal amount = (BigDecimal) k.get("amount");
+            if ("TAKEN".equals(k.get("kind")) && k.get("lineId") != null) {
+                amount = amount.subtract(amount.min(cut(k)));
+            }
+            sum.put("amount", ((BigDecimal) sum.get("amount")).add(amount));
+        }
+        return by.values().stream().filter(m -> ((BigDecimal) m.get("amount")).signum() > 0).toList();
+    }
+
+    public BigDecimal depositToGiveBack(UUID orderId) {
+        return extra(orderId).stream().map(m -> (BigDecimal) m.get("amount")).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    /** Gives back just the extra, each part the way it came in. Returns what went. */
+    BigDecimal giveBackExtra(UUID orderId) {
+        BigDecimal went = BigDecimal.ZERO;
+        for (Map<String, Object> m : extra(orderId)) {
+            String method = (String) m.get("method");
+            if ("CASH".equals(method)) {
+                tills.requireOpenTill();
+            }
+            went = went.add(giveBack(uuid(m.get("containerId")), uuid(m.get("customerId")), orderId, (BigDecimal) m.get("amount"),
+                    "BACK", method, null, here(), null, null, "the bill now has fewer lent"));
+        }
+        return went;
     }
 
     /**
@@ -546,12 +602,14 @@ public class Empties {
             return BigDecimal.ZERO;
         }
         lock(customer);
-        BigDecimal left = amount.min(netDeposit(container, customer));
+        BigDecimal left = amount.min(netDeposit(container, customer, order));
         BigDecimal went = BigDecimal.ZERO;
         for (Map<String, Object> r : db.list("""
                 SELECT order_id, sum(amount) AS amount, (array_agg(location_id ORDER BY created_at))[1] AS location_id
                 FROM container_deposits WHERE container_id = :c AND customer_id = :cust
-                  AND (cast(:o as uuid) IS NULL OR order_id = cast(:o as uuid))
+                  AND CASE WHEN cast(:o as uuid) IS NULL
+                           THEN NOT EXISTS (SELECT 1 FROM orders x WHERE x.id = container_deposits.order_id AND x.status = 'OPEN')
+                           ELSE order_id = cast(:o as uuid) END
                 GROUP BY order_id HAVING sum(amount) > 0 ORDER BY min(created_at)""", "c", container, "cust", customer, "o", order)) {
             BigDecimal part = left.min((BigDecimal) r.get("amount"));
             if (part.signum() <= 0) {
