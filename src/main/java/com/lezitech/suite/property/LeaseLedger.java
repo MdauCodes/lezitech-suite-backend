@@ -43,6 +43,9 @@ public class LeaseLedger {
     static final Set<String> METHODS = Set.of("MPESA", "CASH", "BANK", "CHEQUE", "WHT");
 
     private final Db db;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.sales.CashGiven cashGiven;
     private final OrderService orders;
     private final ActivityLog activity;
 
@@ -83,6 +86,12 @@ public class LeaseLedger {
      */
     public Map<String, Object> receive(UUID leaseId, BigDecimal amount, String method, String reference, String source, String note,
                                        LocalDate receivedOn) {
+        return receive(leaseId, amount, method, reference, source, note, receivedOn, new Body(Map.of()));
+    }
+
+    /** As above, with what the customer handed over and the figure the page showed to give back ({@code request}). */
+    public Map<String, Object> receive(UUID leaseId, BigDecimal amount, String method, String reference, String source, String note,
+                                       LocalDate receivedOn, Body request) {
         if (amount == null || amount.signum() <= 0) {
             throw ApiException.bad("Enter the amount received");
         }
@@ -105,11 +114,25 @@ public class LeaseLedger {
             }
         }
         BigDecimal amt = amount.setScale(2, RoundingMode.HALF_UP);
+        com.lezitech.suite.sales.CashGiven.Line taken = null;
+        if (request.has("given")) {
+            taken = cashGiven.handover(m, amt, request);
+            cashGiven.check(java.util.List.of(new com.lezitech.suite.sales.CashGiven.Line(m, taken.amount(), taken.given(), taken.back(), ref)),
+                    request, null, true);
+        }
         UUID receipt = db.insert("""
                 INSERT INTO lease_receipts (tenant_id, lease_id, amount, method, reference, source, note, user_id, received_on)
                 VALUES (:t, :lease, :amount, :method, :ref, :source, :note, :u, :on) RETURNING id""",
                 "lease", leaseId, "amount", amt, "method", m, "ref", ref, "source", source, "note", note,
                 "u", TenantContext.userId(), "on", receivedOn == null ? today() : receivedOn);
+        // Money a person took: the till that took it, what was handed over and what went back.
+        if ("MANUAL".equals(source) || "COLLECTOR".equals(source)) {
+            db.exec("UPDATE lease_receipts SET shift_id = :s, given = :g, given_back = :b WHERE id = :id",
+                    "id", receipt, "s", cashGiven.openShift(), "g", taken == null ? null : taken.given(), "b", taken == null ? null : taken.back());
+            if (taken != null) {
+                cashGiven.log(java.util.List.of(taken), null, "rent");
+            }
+        }
         BigDecimal left = amt;
         for (Map<String, Object> inv : openInvoices(leaseId)) {
             if (left.signum() <= 0) {

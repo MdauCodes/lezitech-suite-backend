@@ -84,6 +84,34 @@ class SupplyHandinTest extends IntegrationTest {
         return accepted.body();
     }
 
+    /** What the client handed the driver, when more than the cash he keeps. */
+    private double gave;
+
+    @Test
+    void theDriverGivesChangeAndTheOfficeGetsOnlyWhatWasKept() {
+        JsonNode s = signup("wholesale");
+        String owner = token(s);
+        String storekeeper = staff(owner, "STOREKEEPER");
+        Driver joe = rider(owner, "Joe Driver");
+        String shift = post("/shifts/open", owner, Map.of("openingCash", 0)).at("/id").asText();
+        String cust = post("/customers", owner, Map.of("name", "Hotel Savanna", "email", "stores@savanna.test", "creditLimit", 10000000)).at("/id").asText();
+        JsonNode order = order(owner, cust, stocked(owner), 10);
+        JsonNode run = loadAndAccept(owner, storekeeper, joe, plan(owner, joe, order));
+        String runId = run.get("id").asText();
+        double total = order.get("total").asDouble();
+        gave = total + 50;
+        deliver(joe, run, 0, 10, 0, total);
+        assertThat(post("/rounds/" + runId + "/back", owner, Map.of()).status()).isEqualTo(200);
+        assertThat(post("/rounds/" + runId + "/count", owner, Map.of("counted", total)).status()).isEqualTo(200);
+        Res done = post("/rounds/" + runId + "/release", owner, Map.of());
+        assertThat(done.status()).as(done.body().toString()).isEqualTo(200);
+        JsonNode p = get("/orders/" + order.get("id").asText(), owner).at("/payments/0");
+        assertThat(p.get("amount").asDouble()).isCloseTo(total, org.assertj.core.data.Offset.offset(0.005));
+        assertThat(p.get("given").asDouble()).isCloseTo(total + 50, org.assertj.core.data.Offset.offset(0.005));
+        assertThat(p.get("givenBack").asDouble()).isCloseTo(50, org.assertj.core.data.Offset.offset(0.005));
+        assertThat(get("/shifts/" + shift, owner).at("/expectedCash").asDouble()).isCloseTo(total, org.assertj.core.data.Offset.offset(0.005));
+    }
+
     /** The clerk confirms stop number idx by the link, then the driver writes down his cash. */
     private void deliver(Driver joe, JsonNode run, int idx, int received, int back, double cash) {
         var box = new EmailSender.LogSender();
@@ -100,7 +128,8 @@ class SupplyHandinTest extends IntegrationTest {
         }
         Res done = post("/public/delivery/" + token, null, Map.of("receivedByName", "Grace", "signature", PNG, "agreed", true, "lines", List.of(l)));
         assertThat(done.status()).as(done.body().toString()).isEqualTo(200);
-        Res c = post("/rounds/stops/" + stop + "/cash", joe.token(), Map.of("cashCollected", cash));
+        Res c = post("/rounds/stops/" + stop + "/cash", joe.token(), gave > 0
+                ? Map.of("cashCollected", cash, "given", gave, "giveBackShown", gave - cash) : Map.of("cashCollected", cash));
         assertThat(c.status()).as(c.body().toString()).isEqualTo(200);
     }
 

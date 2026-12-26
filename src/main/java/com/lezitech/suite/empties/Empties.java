@@ -476,7 +476,17 @@ public class Empties {
                 continue;
             }
             lock(customer);
-            BigDecimal out = held(container, customer).max(BigDecimal.ZERO).min(qty);
+            // Returns are not tied to a sale, so they count against the oldest loan first: what is still out from this
+            // sale is what the customer holds beyond everything lent to them after it.
+            BigDecimal newer = db.value("""
+                    SELECT coalesce(sum(n.qty), 0) FROM container_moves n
+                    WHERE n.container_id = :c AND n.customer_id = :cust AND n.place = 'CUSTOMER' AND n.order_id IS DISTINCT FROM :o
+                      AND n.created_at > (SELECT max(created_at) FROM container_moves WHERE order_id = :o AND container_id = :c AND reason = 'SALE_LENT')
+                      AND (n.qty > 0 OR (n.reason = 'REVERSED' AND EXISTS (SELECT 1 FROM container_moves l
+                            WHERE l.order_id = n.order_id AND l.container_id = :c AND l.reason = 'SALE_LENT'
+                              AND l.created_at > (SELECT max(created_at) FROM container_moves WHERE order_id = :o AND container_id = :c AND reason = 'SALE_LENT'))))""",
+                    BigDecimal.class, "c", container, "cust", customer, "o", orderId);
+            BigDecimal out = held(container, customer).subtract(newer.max(BigDecimal.ZERO)).max(BigDecimal.ZERO).min(qty);
             if (out.signum() > 0) {
                 move(container, "CUSTOMER", out.negate(), "REVERSED", customer, orderId, null, null, place, null, null, null);
             }

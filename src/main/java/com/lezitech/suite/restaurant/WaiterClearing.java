@@ -76,7 +76,9 @@ public class WaiterClearing {
         }
         // The cash this waiter took in (on any bill), net of cash they gave back on refunds.
         BigDecimal cash = db.value("""
-                SELECT coalesce(sum(amount), 0) FROM payments WHERE user_id = :w AND method = 'CASH' AND created_at >= :since""",
+                SELECT coalesce(sum(amount) FILTER (WHERE method = 'CASH'), 0)
+                       - coalesce(sum(given_back) FILTER (WHERE method = 'MPESA'), 0)
+                FROM payments WHERE user_id = :w AND created_at >= :since""",
                 BigDecimal.class, p);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("waiter", Map.of("id", w.get("id"), "name", w.get("name")));

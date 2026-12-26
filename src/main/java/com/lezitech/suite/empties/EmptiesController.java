@@ -594,6 +594,7 @@ public class EmptiesController {
             if (share.signum() > 0) {
                 empties.giveBack(id, customer, null, share, "BACK", outMethod(b.str("method", "CASH")), b.str("reference", null), place, serial, null, null);
             }
+            gaveForLost((UUID) answer.get("orderId"), worth.subtract(share).max(BigDecimal.ZERO), worth, b);
         } else if (share.signum() > 0) {
             empties.giveBack(id, customer, null, share, "KEPT", "NONE", null, place, serial, null, null);
         }
@@ -603,6 +604,26 @@ public class EmptiesController {
                         + Empties.plain(worth) + ("SELL".equals(how) ? " (they paid for it)" : " (deposit kept: KES " + Empties.plain(share) + ")"),
                 null, null, worth, null, Map.of("container", id.toString()));
         return answer;
+    }
+
+    /**
+     * "Take KES X more" (the price less their deposit): what they handed over for it goes on the cash payment with the change.
+     * The payment shows their deposit as part of what was given.
+     */
+    private void gaveForLost(UUID orderId, BigDecimal toTake, BigDecimal worth, Body b) {
+        if (!"CASH".equalsIgnoreCase(b.str("method", "CASH")) || !b.has("given")) {
+            return;
+        }
+        BigDecimal given = b.num("given");
+        if (given.compareTo(toTake) < 0) {
+            throw ApiException.bad("What the customer gave is less than the " + Empties.plain(toTake) + " to take");
+        }
+        BigDecimal back = given.subtract(toTake);
+        if (b.has("giveBackShown") && b.num("giveBackShown").subtract(back).abs().compareTo(BigDecimal.ONE) >= 0) {
+            throw ApiException.conflict("The amount to give back changed. Check it and take payment again");
+        }
+        db.exec("UPDATE payments SET given = :g, given_back = :b WHERE order_id = :o AND method = 'CASH' AND kind = 'PAYMENT'",
+                "o", orderId, "g", given.add(worth.subtract(toTake)), "b", back);
     }
 
     private Object sell(UUID container, String what, BigDecimal price, BigDecimal qty, String customerName, UUID place, Body b) {

@@ -98,6 +98,29 @@ class EmptiesTest extends IntegrationTest {
         return get("/reports/sales", owner).body().toString() + get("/reports/tax", owner).body() + pnl + balances;
     }
 
+    /** Refunding a sale whose cylinder already came back must not take a later loan off that customer. */
+    @Test
+    void refundingAReturnedLoanLeavesALaterLoanAlone() {
+        shop();
+        String six = type("6kg cylinder");
+        String a = ok(post("/orders", owner, sale(1, 0, 1, 0, "CASH", 1500))).get("id").asText();
+        ok(post("/empties/return", owner, Map.of("containerId", six, "customerId", person().get("customerId").asText(), "qty", 1)));
+        String b = ok(post("/orders", owner, sale(1, 0, 1, 0, "CASH", 1500))).get("id").asText();
+        ok(post("/orders/" + a + "/refund", owner, Map.of("reason", "Wrong")));
+        assertThat(num(typeRow("6kg cylinder").get("withCustomers"))).isEqualByComparingTo("1");
+        ok(post("/orders/" + b + "/refund", owner, Map.of("reason", "Wrong")));
+        assertThat(num(typeRow("6kg cylinder").get("withCustomers"))).isZero();
+
+        // Both lent, one brought back, then each refunded in turn: the one brought back counts against the older sale.
+        String c = ok(post("/orders", owner, sale(1, 0, 1, 0, "CASH", 1500))).get("id").asText();
+        String d = ok(post("/orders", owner, sale(1, 0, 1, 0, "CASH", 1500))).get("id").asText();
+        ok(post("/empties/return", owner, Map.of("containerId", six, "customerId", person().get("customerId").asText(), "qty", 1)));
+        ok(post("/orders/" + c + "/refund", owner, Map.of("reason", "Wrong")));
+        assertThat(num(typeRow("6kg cylinder").get("withCustomers"))).isEqualByComparingTo("1");
+        ok(post("/orders/" + d + "/refund", owner, Map.of("reason", "Wrong")));
+        assertThat(num(typeRow("6kg cylinder").get("withCustomers"))).isZero();
+    }
+
     @Test
     void aNewRefillShopStartsLinkedAndUncounted() {
         shop();

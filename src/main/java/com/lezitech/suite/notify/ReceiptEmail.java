@@ -90,9 +90,19 @@ public class ReceiptEmail {
                 // On a supply order the client paid the driver cash; how the office booked it is not the client's business.
                 String m = supply && ("WAITER".equals(p.get("method")) || "LET_GO".equals(p.get("method"))) ? "CASH" : (String) p.get("method");
                 String line = method(m) + (p.get("reference") == null ? "" : " " + p.get("reference"));
-                sums.append(sumRow(line, money(cur, (BigDecimal) p.get("amount")), false));
-                text.append('\n').append(method(m)).append(": ").append(money(cur, (BigDecimal) p.get("amount")))
-                        .append(p.get("reference") == null ? "" : " (" + p.get("reference") + ")");
+                BigDecimal amount = (BigDecimal) p.get("amount");
+                if (amount.signum() != 0) {
+                    sums.append(sumRow(line, money(cur, amount), false));
+                    text.append('\n').append(method(m)).append(": ").append(money(cur, amount))
+                            .append(p.get("reference") == null ? "" : " (" + p.get("reference") + ")");
+                }
+                BigDecimal back = (BigDecimal) p.get("givenBack");
+                if (back != null && back.signum() > 0) {
+                    String gave = "CASH".equals(m) ? "Customer gave" : "Received by " + method(m);
+                    sums.append(sumRow(gave, money(cur, (BigDecimal) p.get("given")), false)).append(sumRow("Given back", money(cur, back), false));
+                    text.append('\n').append(gave).append(": ").append(money(cur, (BigDecimal) p.get("given")))
+                            .append("\nGiven back: ").append(money(cur, back));
+                }
             }
             if (balance.signum() > 0) {
                 sums.append(sumRow("Balance due", money(cur, balance), true));

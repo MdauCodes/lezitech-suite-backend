@@ -245,7 +245,12 @@ public class PropertyController {
         if ("MPESA".equals(method) && b.str("reference", "").isBlank()) {
             throw ApiException.bad("Enter the M-Pesa code from the message, so it can be checked and isn't recorded twice");
         }
-        return ledger.receive(id, b.num("amount"), method, b.str("reference", null), "MANUAL", b.str("note", null), on);
+        // A retried or double-tapped payment is recorded once.
+        if (orders.claimKey(b, "rent") != null) {
+            return Map.of("repeated", true, "toCredit", BigDecimal.ZERO, "balance", ledger.balance(id));
+        }
+        orders.bindKey(b, "rent", id);
+        return ledger.receive(id, b.num("amount"), method, b.str("reference", null), "MANUAL", b.str("note", null), on, b);
     }
 
     /** The tenant's statement for a period (default: the last six months), with the link to share with them. */

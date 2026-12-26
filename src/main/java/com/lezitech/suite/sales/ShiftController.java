@@ -42,6 +42,9 @@ public class ShiftController {
     private final Db db;
 
     @org.springframework.beans.factory.annotation.Autowired
+    private CashGiven cashGiven;
+
+    @org.springframework.beans.factory.annotation.Autowired
     private com.lezitech.suite.activity.ActivityLog activity;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -235,6 +238,12 @@ public class ShiftController {
         BigDecimal cash = method(byMethod, "CASH");
         BigDecimal mpesa = method(byMethod, "MPESA");
         BigDecimal card = method(byMethod, "CARD");
+        // Extra M-Pesa handed back in cash is in the M-Pesa and out of the drawer; account and rent money kept is in the till too.
+        java.util.Map<String, BigDecimal> gave = cashGiven.till(id);
+        s.putAll(gave);
+        cash = cash.add(gave.get("accountCash")).subtract(gave.get("mpesaGivenBack"));
+        mpesa = mpesa.add(gave.get("accountMpesa")).add(gave.get("mpesaGivenBack"));
+        card = card.add(gave.get("accountCard"));
         // R5: riders paid in cash from this till (or keeping their pay from the cash they handed in).
         BigDecimal riderPay = db.value("""
                 SELECT coalesce(sum(rider_pay), 0) FROM deliveries

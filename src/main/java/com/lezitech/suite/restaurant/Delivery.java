@@ -52,6 +52,9 @@ public class Delivery {
             new App("BOLT_FOOD", "Bolt Food", new BigDecimal("25")));
 
     private final Db db;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.sales.CashGiven cashGiven;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final OrderService orders;
@@ -224,8 +227,8 @@ public class Delivery {
         return db.list("""
                 SELECT r.id, r.user_id, r.name, r.phone, r.active, r.user_id IS NOT NULL AS signs_in,
                        (SELECT count(*) FROM deliveries d WHERE d.rider_id = r.id AND d.status = 'ON_THE_WAY') AS on_the_way,
-                       (SELECT coalesce(sum(d.collected), 0) FROM deliveries d
-                         WHERE d.rider_id = r.id AND d.collected > 0 AND d.handed_in_at IS NULL) AS cash_with_them,
+                       (SELECT coalesce(sum(d.collected - CASE WHEN d.paid_how = 'MPESA' THEN coalesce(d.given_back, 0) ELSE 0 END), 0)
+                          FROM deliveries d WHERE d.rider_id = r.id AND d.handed_in_at IS NULL) AS cash_with_them,
                        (SELECT count(*) FROM deliveries d WHERE d.rider_id = r.id AND d.status = 'DELIVERED' AND d.rider_paid_at IS NULL AND d.rider_pay > 0) AS trips_not_paid,
                        (SELECT coalesce(sum(d.rider_pay), 0) FROM deliveries d
                          WHERE d.rider_id = r.id AND d.status = 'DELIVERED' AND d.rider_paid_at IS NULL) AS pay_not_paid
@@ -491,7 +494,9 @@ public class Delivery {
         Map<String, Object> out = new LinkedHashMap<>(me);
         out.put("trips", trips);
         out.put("free", free);
-        out.put("cashWithMe", db.value("SELECT coalesce(sum(collected), 0) FROM deliveries WHERE rider_id = :r AND collected > 0 AND handed_in_at IS NULL",
+        out.put("cashWithMe", db.value("""
+                SELECT coalesce(sum(collected - CASE WHEN paid_how = 'MPESA' THEN coalesce(given_back, 0) ELSE 0 END), 0)
+                FROM deliveries WHERE rider_id = :r AND handed_in_at IS NULL""",
                 BigDecimal.class, "r", rider));
         out.put("payNotPaid", db.value("SELECT coalesce(sum(rider_pay), 0) FROM deliveries WHERE rider_id = :r AND status = 'DELIVERED' AND rider_paid_at IS NULL",
                 BigDecimal.class, "r", rider));
@@ -637,24 +642,35 @@ public class Delivery {
         Map<String, Object> o = db.one("Order", "SELECT status, total, paid FROM orders WHERE id = :id", "id", orderId);
         BigDecimal left = ((BigDecimal) o.get("total")).subtract((BigDecimal) o.get("paid")).max(BigDecimal.ZERO);
         BigDecimal collected = BigDecimal.ZERO;
+        com.lezitech.suite.sales.CashGiven.Line taken = null;
         if ("OPEN".equals(o.get("status")) && left.signum() > 0) {
             String how = b.str("how", "").toUpperCase();
             if ("CASH".equals(how)) {
                 collected = left;
+                // The change comes from the money the rider carries; what was handed over waits for the hand-in.
+                taken = cashGiven.handover("CASH", left, b);
+                cashGiven.check(List.of(taken), b, orderId, false);
             } else if ("MPESA".equals(how)) {
                 String ref = clip(b.str("reference", "").trim().toUpperCase(), 20);
                 if (ref.length() < 8) {
                     throw ApiException.bad("The M-Pesa payment hasn't come in yet. Send the prompt again, or type the M-Pesa code from the customer's message.");
                 }
-                orders.settleByServer(orderId, "MPESA", left, ref);
+                taken = cashGiven.handover("MPESA", left, b);
+                if (taken.back() != null && taken.back().signum() > 0) {
+                    orders.takeByServer(orderId, "MPESA", left, taken.given(), ref, b, false, false);
+                } else {
+                    orders.settleByServer(orderId, "MPESA", left, ref);
+                }
                 db.exec("UPDATE orders SET needs_pay_check = true WHERE id = :id", "id", orderId);
             } else {
                 throw ApiException.bad("Say how the customer paid: cash or M-Pesa");
             }
         }
         db.exec("""
-                UPDATE deliveries SET status = 'DELIVERED', delivered_at = now(), picked_at = coalesce(picked_at, now()), collected = :c
-                WHERE id = :id""", "id", id, "c", collected);
+                UPDATE deliveries SET status = 'DELIVERED', delivered_at = now(), picked_at = coalesce(picked_at, now()), collected = :c,
+                       paid_how = :how, given = :g, given_back = :b
+                WHERE id = :id""", "id", id, "c", collected, "how", taken == null ? null : taken.method(),
+                "g", taken == null ? null : taken.given(), "b", taken == null ? null : taken.back());
         db.exec("UPDATE order_lines SET kitchen_status = 'SERVED' WHERE order_id = :o AND kitchen_status = 'READY'", "o", orderId);
         return view(id);
     }
@@ -721,16 +737,20 @@ public class Delivery {
         TenantContext.requireRole("MANAGER", "CASHIER", "ACCOUNTANT");
         UUID shift = openTill();
         Map<String, Object> rider = db.one("Rider", "SELECT * FROM riders WHERE id = :id", "id", riderId);
+        // Trips with cash to bring in, and trips where the rider gave cash back for an M-Pesa payment.
         List<Map<String, Object>> cash = db.list("""
-                SELECT id, order_id, collected FROM deliveries
-                WHERE rider_id = :r AND collected > 0 AND handed_in_at IS NULL FOR UPDATE""", "r", riderId);
+                SELECT id, order_id, collected, paid_how, given, given_back FROM deliveries
+                WHERE rider_id = :r AND (collected > 0 OR (paid_how = 'MPESA' AND given_back > 0)) AND handed_in_at IS NULL FOR UPDATE""", "r", riderId);
         BigDecimal collected = cash.stream().map(x -> (BigDecimal) x.get("collected")).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal givenBack = cash.stream().filter(x -> "MPESA".equals(x.get("paidHow")) && x.get("givenBack") != null)
+                .map(x -> (BigDecimal) x.get("givenBack")).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal kept = BigDecimal.ZERO;
         if (b.bool("keepPay", false)) {
             kept = payRider(riderId, "FROM_COLLECTED", shift);
         }
-        BigDecimal expected = collected.subtract(kept);
-        BigDecimal counted = b.num("counted", expected);
+        // Below zero: the rider gave more back from their own pocket than they collected, so the till gives it to them.
+        BigDecimal expected = collected.subtract(kept).subtract(givenBack);
+        BigDecimal counted = b.num("counted", expected.max(BigDecimal.ZERO));
         if (counted.signum() < 0) {
             throw ApiException.bad("The cash counted can't be below zero");
         }
@@ -740,8 +760,13 @@ public class Delivery {
         for (Map<String, Object> x : cash) {
             UUID orderId = UUID.fromString(x.get("orderId").toString());
             Map<String, Object> o = db.one("Order", "SELECT status FROM orders WHERE id = :id", "id", orderId);
-            if ("OPEN".equals(o.get("status"))) {
-                orders.payCashHandIn(orderId, (BigDecimal) x.get("collected"));
+            if ("OPEN".equals(o.get("status")) && ((BigDecimal) x.get("collected")).signum() > 0) {
+                orders.payCashHandIn(orderId, (BigDecimal) x.get("collected"), (BigDecimal) x.get("given"));
+            }
+            if ("MPESA".equals(x.get("paidHow"))) {
+                // The M-Pesa money and the cash given back for it now belong to this till's count.
+                db.exec("UPDATE payments SET shift_id = :s WHERE order_id = :o AND method = 'MPESA' AND given_back > 0 AND shift_id IS NULL",
+                        "s", shift, "o", orderId);
             }
             db.exec("UPDATE deliveries SET handed_in_at = now(), handed_in_to = :u WHERE id = :id", "id", x.get("id"));
         }
@@ -757,6 +782,7 @@ public class Delivery {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("collected", collected);
+        out.put("givenBackForMpesa", givenBack);
         out.put("keptAsPay", kept);
         out.put("expected", expected);
         out.put("counted", counted);

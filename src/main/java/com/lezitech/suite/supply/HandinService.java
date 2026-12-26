@@ -447,7 +447,7 @@ public class HandinService {
         }
         TenantContext.Caller me = TenantContext.caller();
         List<Map<String, Object>> stops = db.list("""
-                SELECT id, note_no, order_id, customer_name, cash_collected FROM delivery_stops
+                SELECT id, note_no, order_id, customer_name, cash_collected, cash_given, cash_given_back FROM delivery_stops
                 WHERE run_id = :r AND cash_collected > 0 ORDER BY sort""", "r", runId);
         if (!stops.isEmpty() && db.value("SELECT count(*) FROM shifts WHERE user_id = :u AND status = 'OPEN'", Long.class) == 0) {
             throw ApiException.conflict("Open your till first, the cash goes into it.");
@@ -521,7 +521,13 @@ public class HandinService {
                 }
             }
             if (!pay.isEmpty()) {
-                orders.payFromRound(orderId, pay);
+                // What the client handed the driver goes on the cash payment, with the change the driver gave back.
+                BigDecimal back = dec(s.get("cashGivenBack"));
+                if (back.signum() > 0) {
+                    pay.stream().filter(x -> "CASH".equals(x.get("method"))).findFirst()
+                            .ifPresent(x -> x.put("amount", ((BigDecimal) x.get("amount")).add(back)));
+                }
+                orders.payFromRound(orderId, pay, applied);
             }
             BigDecimal unapplied = collected.subtract(applied);
             if (unapplied.signum() > 0) {

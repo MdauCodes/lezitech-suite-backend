@@ -43,7 +43,7 @@ public class MarketController {
     @Transactional
     public Map<String, Object> collect(@RequestBody Map<String, Object> raw) {
         Body b = new Body(raw);
-        return market.collect(UUID.fromString(b.str("leaseId")), b.num("amount"), day(b.str("day", null)));
+        return market.collect(UUID.fromString(b.str("leaseId")), b.num("amount"), day(b.str("day", null)), b);
     }
 
     /** An M-Pesa prompt to the trader's phone (not one transaction: the prompt is saved before the phone answers). */
@@ -64,7 +64,7 @@ public class MarketController {
     @Transactional
     public Map<String, Object> ticket(@RequestBody Map<String, Object> raw) {
         Body b = new Body(raw);
-        return market.ticket(b.str("name", null), b.str("phone", null), b.has("amount") ? b.num("amount") : null, day(b.str("day", null)));
+        return market.ticket(b.str("name", null), b.str("phone", null), b.has("amount") ? b.num("amount") : null, day(b.str("day", null)), b);
     }
 
     /** The office: every collector's cash for a day. */

@@ -24,6 +24,9 @@ public class OrderService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.lezitech.suite.empties.Empties empties;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private CashGiven cashGiven;
+
     private static final BigDecimal HUNDRED = new BigDecimal("100");
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -632,10 +635,37 @@ public class OrderService {
     }
 
     /** A rider's cash hand-in is never blocked: an unconfirmed 18+ order in it is written down as skipped and the cash goes in. */
-    public Map<String, Object> payCashHandIn(UUID orderId, BigDecimal amount) {
+    public Map<String, Object> payCashHandIn(UUID orderId, BigDecimal amount, BigDecimal given) {
         tills.requireOpenTill();
         noteAgeSkipped(orderId, "the rider handed in the cash");
-        return payInternal(orderId, new Body(Map.of("payments", List.of(Map.of("method", "CASH", "amount", amount)))), false, true);
+        // What the customer gave at the door goes on the payment with the change the rider gave back.
+        return payInternal(orderId, new Body(Map.of("payingNow", amount,
+                "payments", List.of(Map.of("method", "CASH", "amount", given == null ? amount : given.max(amount))))), false, true);
+    }
+
+    /**
+     * Money a staff screen takes outside the till screen (catering, the customer's door): {@code part} is what is being
+     * paid and {@code given} what was handed over. {@code request} carries the figure the page showed to give back and any
+     * manager's approval. {@code atTill}: an M-Pesa excess comes out of the caller's drawer, so it must be open.
+     */
+    public Map<String, Object> takeByServer(UUID orderId, String method, BigDecimal part, BigDecimal given, String reference,
+                                            Body request, boolean atTill, boolean skipAge) {
+        if (atTill && "CASH".equalsIgnoreCase(method)) {
+            tills.requireOpenTill();
+        }
+        Map<String, Object> payment = new LinkedHashMap<>();
+        payment.put("method", method);
+        payment.put("amount", given == null ? part : given);
+        payment.put("reference", reference);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("payingNow", part);
+        m.put("payments", List.of(payment));
+        for (String k : List.of("giveBackShown", "approval")) {
+            if (request.has(k)) {
+                m.put(k, request.raw(k));
+            }
+        }
+        return payInternal(orderId, new Body(m), true, skipAge, atTill);
     }
 
     /**
@@ -643,9 +673,10 @@ public class OrderService {
      * the money really is (cash in the till, M-Pesa, taken from his wage, let go); the caller has checked an open till. An 18+ check
      * at the door is not repeated here, the same as for a rider's hand-in.
      */
-    public Map<String, Object> payFromRound(UUID orderId, List<Map<String, Object>> parts) {
+    public Map<String, Object> payFromRound(UUID orderId, List<Map<String, Object>> parts, BigDecimal applied) {
         noteAgeSkipped(orderId, "the driver collected the money on a supply round");
-        return payInternal(orderId, new Body(Map.of("payments", parts)), false, true);
+        // The cash part may carry the change the driver gave back, on top of what is being paid.
+        return payInternal(orderId, new Body(Map.of("payingNow", applied, "payments", parts)), false, true);
     }
 
     /**
@@ -669,6 +700,10 @@ public class OrderService {
     }
 
     private Map<String, Object> payInternal(UUID orderId, Body b, boolean allowDeposit, boolean skipAge) {
+        return payInternal(orderId, b, allowDeposit, skipAge, true);
+    }
+
+    private Map<String, Object> payInternal(UUID orderId, Body b, boolean allowDeposit, boolean skipAge, boolean atTill) {
         Map<String, Object> o = requireOpen(orderId);
         if ("QUOTE".equals(o.get("kind"))) {
             throw ApiException.bad("Convert the quotation to a sale before taking payment");
@@ -691,49 +726,49 @@ public class OrderService {
         BigDecimal total = (BigDecimal) o.get("total");
         BigDecimal alreadyPaid = (BigDecimal) o.get("paid");
         BigDecimal due = total.subtract(alreadyPaid);
+        if (b.has("payingNow")) {
+            // Part of the bill: anything handed over above it goes back.
+            due = due.min(b.num("payingNow").max(BigDecimal.ZERO));
+        }
 
         BigDecimal tendered = BigDecimal.ZERO;
         BigDecimal credit = BigDecimal.ZERO;
         UUID shift = db.value("SELECT id FROM shifts WHERE user_id = :u AND status = 'OPEN' LIMIT 1", UUID.class);
         List<Map<String, Object>> payments = new ArrayList<>(b.list("payments"));
-        // Cash given beyond what's due is change, not revenue; trim the cash line by it.
-        BigDecimal sum = payments.stream().map(p -> new Body(p).num("amount", BigDecimal.ZERO)).reduce(BigDecimal.ZERO, BigDecimal::add);
         // A deposit (room, tour, event) may exceed what's billed so far; it's not change.
         // Only a body the server built may call this a deposit: see depositByServer.
         boolean deposit = allowDeposit && b.bool("deposit", false);
-        BigDecimal change = deposit ? BigDecimal.ZERO : sum.subtract(due).max(BigDecimal.ZERO);
-        final BigDecimal changeDue = change;
-        if (!deposit) {
-            BigDecimal nonCash = payments.stream().filter(p -> !"CASH".equalsIgnoreCase(String.valueOf(p.get("method"))))
-                    .map(p -> new Body(p).num("amount", BigDecimal.ZERO)).filter(x -> x.signum() > 0).reduce(BigDecimal.ZERO, BigDecimal::add);
-            if (nonCash.compareTo(due) > 0) {
-                throw ApiException.bad("That is more than the " + due.toPlainString() + " still to pay. Only cash can give change, so lower the card, M-Pesa or account amount");
-            }
+        // What goes back is worked out in one place (CashGiven): the payment keeps only the sale's share.
+        List<CashGiven.Line> taken;
+        if (deposit) {
+            taken = payments.stream().map(Body::new).map(p -> new CashGiven.Line(p.str("method").toUpperCase(), p.num("amount"),
+                    null, null, p.str("reference", null))).filter(l -> l.amount().signum() > 0).toList();
+        } else {
+            taken = cashGiven.split(payments, due, b.has("giveBackShown"));
+            cashGiven.check(taken, b, orderId, atTill);
+            // A cash deposit booked just now was part of the same money the customer handed over.
+            taken = cashGiven.withDeposit(taken, db.value("""
+                    SELECT coalesce(sum(amount), 0) FROM container_deposits
+                    WHERE order_id = :o AND method = 'CASH' AND amount > 0 AND created_at >= transaction_timestamp()""",
+                    BigDecimal.class, "o", orderId));
         }
-        for (Map<String, Object> p : payments) {
-            Body pb = new Body(p);
-            String method = pb.str("method").toUpperCase();
-            BigDecimal amount = pb.num("amount");
-            if (amount.signum() <= 0) {
+        BigDecimal change = CashGiven.sum(taken.stream().map(CashGiven.Line::back).toList());
+        for (CashGiven.Line l : taken) {
+            boolean gaveBack = l.back() != null && l.back().signum() > 0;
+            if (l.amount().signum() <= 0 && !gaveBack) {
                 continue;
             }
-            if ("CASH".equals(method) && change.signum() > 0) {
-                BigDecimal trim = change.min(amount);
-                amount = amount.subtract(trim);
-                change = change.subtract(trim);
-                if (amount.signum() == 0) {
-                    continue;
-                }
-            }
-            if ("CREDIT".equals(method)) {
-                credit = credit.add(amount);
+            if ("CREDIT".equals(l.method())) {
+                credit = credit.add(l.amount());
             }
             db.exec("""
-                    INSERT INTO payments (tenant_id, order_id, shift_id, method, amount, reference, user_id)
-                    VALUES (:t, :order, :shift, :method, :amount, :ref, :u)""",
-                    "order", orderId, "shift", shift, "method", method, "amount", amount, "ref", pb.str("reference", null));
-            tendered = tendered.add(amount);
+                    INSERT INTO payments (tenant_id, order_id, shift_id, method, amount, reference, user_id, given, given_back)
+                    VALUES (:t, :order, :shift, :method, :amount, :ref, :u, :given, :back)""",
+                    "order", orderId, "shift", shift, "method", l.method(), "amount", l.amount(), "ref", l.reference(),
+                    "given", l.given(), "back", l.back());
+            tendered = tendered.add(l.amount());
         }
+        cashGiven.log(taken, orderId, "sale #" + o.get("number"));
         if (credit.signum() > 0) {
             Object customerId = o.get("customerId");
             if (customerId == null) {
@@ -758,7 +793,7 @@ public class OrderService {
             close(orderId, credit.signum() > 0 ? "CREDIT" : "PAID");
         }
         Map<String, Object> result = new LinkedHashMap<>(detail(orderId));
-        result.put("change", changeDue);
+        result.put("change", change);
         return result;
     }
 

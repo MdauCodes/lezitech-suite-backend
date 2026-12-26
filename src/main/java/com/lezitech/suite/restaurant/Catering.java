@@ -173,6 +173,11 @@ public class Catering {
             if (b.has("depositReference")) {
                 dep.put("reference", b.str("depositReference"));
             }
+            for (String k : List.of("given", "giveBackShown", "approval")) {
+                if (b.has(k)) {
+                    dep.put(k, b.raw(k));
+                }
+            }
             pay(id, new Body(dep));
         }
         return view(id);
@@ -309,6 +314,11 @@ public class Catering {
     public Map<String, Object> pay(UUID id, Body b) {
         staffOnly();
         db.one("Catering order", "SELECT id FROM catering_orders WHERE id = :id FOR UPDATE", "id", id);
+        // A retried or double-tapped payment is recorded once.
+        if (orders.claimKey(b, "catering") != null) {
+            return view(id);
+        }
+        orders.bindKey(b, "catering", id);
         Map<String, Object> v = view(id);
         if ("CANCELLED".equals(v.get("status"))) {
             throw ApiException.conflict("This order was cancelled");
@@ -318,6 +328,10 @@ public class Catering {
             throw ApiException.bad("Type the amount paid");
         }
         BigDecimal balance = (BigDecimal) v.get("balance");
+        BigDecimal given = b.num("given", null);
+        if (given != null && given.compareTo(amount) < 0) {
+            throw ApiException.bad("What the customer gave is less than the " + plain(amount) + " being paid");
+        }
         if (amount.compareTo(balance) > 0) {
             throw ApiException.bad("That is more than the balance to pay of " + plain(balance));
         }
@@ -338,7 +352,9 @@ public class Catering {
         }
         UUID bill = ensureBill(id);
         requests.requireNoOpenAsk(bill, "taking a payment");
-        if (amount.compareTo(balance) < 0) {
+        if (given != null) {
+            orders.takeByServer(bill, method, amount, given, ref, b, true, amount.compareTo(balance) < 0);
+        } else if (amount.compareTo(balance) < 0) {
             orders.depositByServer(bill, method, amount, ref);
         } else {
             orders.pay(bill, new Body(Map.of("payments", List.of(Map.of("method", method, "amount", amount, "reference", ref)))));

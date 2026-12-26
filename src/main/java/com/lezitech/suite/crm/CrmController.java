@@ -35,6 +35,10 @@ public class CrmController {
     private final Db db;
     @org.springframework.beans.factory.annotation.Autowired
     private CustomerLedger ledger;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.sales.CashGiven cashGiven;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.sales.OrderService orders;
 
     public CrmController(Db db) {
         this.db = db;
@@ -96,9 +100,18 @@ public class CrmController {
         if (amount.signum() <= 0) {
             throw ApiException.bad("Enter the amount received");
         }
-        db.list("SELECT id FROM customers WHERE id = :id FOR UPDATE", "id", id);
+        // A retried or double-tapped payment is recorded once.
+        if (orders.claimKey(b, "settle") != null) {
+            return db.one("Customer", "SELECT * FROM customers WHERE id = :id", "id", id);
+        }
+        orders.bindKey(b, "settle", id);
+        db.one("Customer", "SELECT id FROM customers WHERE id = :id FOR UPDATE", "id", id);
+        com.lezitech.suite.sales.CashGiven.Line taken = cashGiven.handover(b.str("method", "CASH"), amount, b);
+        cashGiven.check(List.of(taken), b, null, true);
         db.exec("UPDATE customers SET balance = balance - :a WHERE id = :id", "id", id, "a", amount);
-        ledger.record(id, "PAYMENT", amount.negate(), null, b.str("method", "CASH").toUpperCase(), b.str("reference", null), null);
+        UUID line = ledger.record(id, "PAYMENT", amount.negate(), null, taken.method(), b.str("reference", null), null);
+        ledger.handled(line, cashGiven.openShift(), taken.given(), taken.back());
+        cashGiven.log(List.of(taken), null, "a payment on a customer's account");
         db.exec("""
                 INSERT INTO activities (tenant_id, customer_id, kind, body, done, user_id)
                 VALUES (:t, :id, 'NOTE', :body, true, :u)""",

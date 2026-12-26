@@ -46,6 +46,9 @@ public class NightSummary {
     public record Rules(boolean on, LocalTime earliest, LocalTime latest, BigDecimal cashShortAlert, int discountAlertPct, List<String> emails) {
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.sales.CashGiven cashGiven;
+
     private final Db db;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
@@ -197,6 +200,10 @@ public class NightSummary {
                 WHERE (s.opened_at >= :from AND s.opened_at < :to) OR (s.closed_at >= :from AND s.closed_at < :to) OR s.status = 'OPEN'
                 ORDER BY s.opened_at""", p)) {
             // Same sum as ShiftController: cash in without a sale (a driver paying for missing goods) is drawer cash too.
+            Map<String, BigDecimal> gave = cashGiven.till(UUID.fromString(s.get("id").toString()));
+            s.putAll(gave);
+            s.put("cash", n(s.get("cash")).add(gave.get("accountCash")).subtract(gave.get("mpesaGivenBack")));
+            s.put("mpesa", n(s.get("mpesa")).add(gave.get("accountMpesa")).add(gave.get("mpesaGivenBack")));
             BigDecimal expected = n(s.get("openingCash")).add(n(s.get("cash"))).add(n(s.get("cashIn"))).subtract(n(s.get("riderPay"))).subtract(n(s.get("paidOut")))
                     .add(n(s.get("deposits")));
             s.put("expectedCash", expected);

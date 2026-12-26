@@ -110,6 +110,8 @@ public final class AuditLabels {
         b("BELOW_COST", "Sold below cost");
         b("BOTTLE_COUNT", "Bottle count difference");
         b("CARCASS", "Carcass received");
+        b("MPESA_CHANGE", "Cash given back for extra M-Pesa");
+        b("GIVE_BACK_DIFFERS", "Change differed on a sale made without internet");
         b("CATERING_BOOKED", "Catering order booked");
         b("CATERING_CANCELLED", "Catering order cancelled");
         b("CATERING_PAYMENT", "Catering payment taken");

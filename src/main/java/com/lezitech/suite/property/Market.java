@@ -32,6 +32,9 @@ public class Market {
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH);
 
     private final Db db;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.sales.CashGiven cashGiven;
     private final OrderService orders;
     private final LeaseLedger ledger;
     private final ActivityLog activity;
@@ -117,12 +120,16 @@ public class Market {
     }
 
     /** Cash from a stall, taken by the collector: put on the stall's bills (oldest first) and on the collector's day. */
-    public Map<String, Object> collect(UUID leaseId, BigDecimal amount, LocalDate day) {
+    public Map<String, Object> collect(UUID leaseId, BigDecimal amount, LocalDate day, Body request) {
         if (day.isAfter(LeaseLedger.today())) {
             throw ApiException.bad("Can't record money for a day that hasn't come");
         }
         TenantContext.Caller c = TenantContext.caller();
-        Map<String, Object> r = ledger.receive(leaseId, amount, "CASH", null, "COLLECTOR", "Collected by " + c.name(), day);
+        if (orders.claimKey(request, "market") != null) {
+            return Map.of("repeated", true);
+        }
+        orders.bindKey(request, "market", leaseId);
+        Map<String, Object> r = ledger.receive(leaseId, amount, "CASH", null, "COLLECTOR", "Collected by " + c.name(), day, request);
         db.exec("""
                 INSERT INTO market_collections (tenant_id, collector_id, collector_name, day, kind, lease_id, amount, method)
                 VALUES (:t, :u, :n, :d, 'STALL', :l, :a, 'CASH')""", "u", c.userId(), "n", c.name(), "d", day, "l", leaseId, "a", amount);
@@ -155,7 +162,7 @@ public class Market {
     }
 
     /** A one-off ticket for a casual trader (only if the landlord allows them). Returns the ticket number. */
-    public Map<String, Object> ticket(String name, String phone, BigDecimal amountOrNull, LocalDate day) {
+    public Map<String, Object> ticket(String name, String phone, BigDecimal amountOrNull, LocalDate day, Body request) {
         Map<String, Object> m = market(settings());
         if (!Boolean.TRUE.equals(m.get("casualTickets"))) {
             throw ApiException.forbidden("Casual tickets are switched off. The landlord can switch them on in Rent settings.");
@@ -165,13 +172,20 @@ public class Market {
         if (amount.signum() <= 0) {
             throw ApiException.bad("Enter the fee");
         }
+        // What was handed over for the ticket, checked before it is made.
+        BigDecimal given = cashGiven.handover("CASH", amount.setScale(2, RoundingMode.HALF_UP), request).given();
         Map<String, Object> sale = new LinkedHashMap<>();
         sale.put("kind", "SALE");
         sale.put("channel", "MARKET");
         sale.put("lines", List.of(Map.of("name", "Daily ticket · " + who + (phone == null || phone.isBlank() ? "" : " · " + phone.trim()),
                 "unitPrice", amount.setScale(2, RoundingMode.HALF_UP), "qty", 1, "taxRate", 0)));
         UUID order = orders.createTrusted(new Body(sale));
-        orders.pay(order, new Body(Map.of("payments", List.of(Map.of("method", "CASH", "amount", amount)))));
+        Map<String, Object> paying = new LinkedHashMap<>();
+        paying.put("payments", List.of(Map.of("method", "CASH", "amount", given == null ? amount : given)));
+        if (request.has("giveBackShown")) {
+            paying.put("giveBackShown", request.raw("giveBackShown"));
+        }
+        orders.pay(order, new Body(paying));
         TenantContext.Caller c = TenantContext.caller();
         db.exec("""
                 INSERT INTO market_collections (tenant_id, collector_id, collector_name, day, kind, order_id, payer_name, amount, method)

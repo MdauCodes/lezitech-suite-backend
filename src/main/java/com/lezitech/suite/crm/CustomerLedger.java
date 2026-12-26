@@ -30,13 +30,19 @@ public class CustomerLedger {
     }
 
     /** {@code amount}: + they owe more, - they owe less. The customers row is already updated (and locked). */
-    public void record(UUID customerId, String kind, BigDecimal amount, UUID orderId, String method, String reference, String note) {
+    public UUID record(UUID customerId, String kind, BigDecimal amount, UUID orderId, String method, String reference, String note) {
         BigDecimal after = db.value("SELECT balance FROM customers WHERE id = :id", BigDecimal.class, "id", customerId);
-        db.exec("""
+        return db.insert("""
                 INSERT INTO customer_ledger (tenant_id, customer_id, kind, amount, balance_after, order_id, method, reference, note, user_id)
-                VALUES (:t, :c, :kind, :amount, :after, :order, :method, :ref, :note, cast(:u as uuid))""",
+                VALUES (:t, :c, :kind, :amount, :after, :order, :method, :ref, :note, cast(:u as uuid)) RETURNING id""",
                 "c", customerId, "kind", kind, "amount", amount, "after", after, "order", orderId, "method", method,
                 "ref", reference, "note", note);
+    }
+
+    /** A payment taken by staff: which till took it, and what the customer handed over. */
+    public void handled(UUID line, UUID shift, BigDecimal given, BigDecimal back) {
+        db.exec("UPDATE customer_ledger SET shift_id = :s, given = :g, given_back = :b WHERE id = :id",
+                "id", line, "s", shift, "g", given, "b", back);
     }
 
     /**

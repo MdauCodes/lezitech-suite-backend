@@ -57,7 +57,7 @@ public class OrderController {
         return db.list("""
                 SELECT o.id, o.number, o.kind, o.channel, o.status, o.total, o.paid, o.created_at, o.closed_at, o.offline,
                        t.label AS table_label, o.customer_name, u.name AS user_name,
-                       (SELECT string_agg(DISTINCT p.method, ', ') FROM payments p WHERE p.order_id = o.id) AS methods,
+                       (SELECT string_agg(DISTINCT p.method, ', ') FROM payments p WHERE p.order_id = o.id AND p.amount <> 0) AS methods,
                        (SELECT count(*) FROM order_lines l WHERE l.order_id = o.id) AS line_count
                 FROM (
                     -- The 500 newest first; the per-bill details below are then worked out for those 500 only.

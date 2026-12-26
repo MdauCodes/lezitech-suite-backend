@@ -48,6 +48,9 @@ public class RoundsService {
     }
 
     private final Db db;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.lezitech.suite.sales.CashGiven cashGiven;
     private final OrderService orders;
     private final ActivityLog activity;
     private final Mailer mailer;
@@ -709,6 +712,7 @@ public class RoundsService {
         if (s.get("expiresAt") == null || java.time.Instant.parse(s.get("expiresAt").toString()).isBefore(java.time.Instant.now())) {
             return new CodeResult(false, "This code has expired. Send the email again.", null);
         }
+        com.lezitech.suite.sales.CashGiven.Line taken = gave(cash, body);
         String given = body.get("code") == null ? "" : body.get("code").toString().trim();
         // The try is counted in the same statement that checks the limit, so parallel guesses cannot get past the lock.
         int n = db.exec("UPDATE delivery_stops SET code_tries = code_tries + 1 WHERE id = :s AND status = 'EMAILED' AND code_tries < :max",
@@ -727,7 +731,26 @@ public class RoundsService {
             lines.add(Map.of("id", uuid(l.get("id")), "received", l.get("qtySent"), "sentBack", BigDecimal.ZERO, "reason", ""));
         }
         confirm(s, lines, "CODE", String.valueOf(s.get("customerName")), null, cash, null);
+        saveGave(stopId, taken);
         return new CodeResult(true, "Confirmed. Everything counted as received.", stopDetail(stopId));
+    }
+
+    /** What the client handed the driver, when the driver's page says (the change comes from the money the driver carries). */
+    private com.lezitech.suite.sales.CashGiven.Line gave(BigDecimal cash, Map<String, Object> body) {
+        com.lezitech.suite.common.Body b = new com.lezitech.suite.common.Body(body);
+        if (cash == null || !b.has("given")) {
+            return null;
+        }
+        com.lezitech.suite.sales.CashGiven.Line taken = cashGiven.handover("CASH", cash, b);
+        cashGiven.check(List.of(taken), b, null, false);
+        return taken;
+    }
+
+    private void saveGave(UUID stopId, com.lezitech.suite.sales.CashGiven.Line taken) {
+        if (taken != null) {
+            db.exec("UPDATE delivery_stops SET cash_given = :g, cash_given_back = :b WHERE id = :s",
+                    "g", taken.given(), "b", taken.back(), "s", stopId);
+        }
     }
 
     public Map<String, Object> cash(UUID stopId, Map<String, Object> body) {
@@ -739,10 +762,12 @@ public class RoundsService {
         if (cash == null) {
             throw ApiException.bad("Type how much cash you collected");
         }
+        com.lezitech.suite.sales.CashGiven.Line taken = gave(cash, body);
         int n = db.exec("UPDATE delivery_stops SET cash_collected = :c WHERE id = :s AND cash_collected IS NULL", "c", cash, "s", stopId);
         if (n == 0) {
             throw ApiException.conflict("The cash was already written down for this delivery");
         }
+        saveGave(stopId, taken);
         return stopDetail(stopId);
     }
 
