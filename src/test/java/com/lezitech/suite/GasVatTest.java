@@ -168,6 +168,13 @@ class GasVatTest extends IntegrationTest {
         assertThat(shown).hasSize(3).contains(family);
         assertThat(post("/gas-vat/zero", owner, Map.of("ids", shown)).at("/changed").asInt()).isEqualTo(3);
         assertThat(ids(get("/gas-vat", owner).body())).isEmpty();
+        // Saving the parent again copies its rate onto its sizes: it was set to 0% with them.
+        Res saved = call("PUT", "/items/" + family, owner, Map.of("name", "Gas refill", "kind", "PRODUCT", "price", 1160, "taxRate", 0, "trackStock", false));
+        assertThat(saved.status()).as(saved.body().toString()).isEqualTo(200);
+        assertThat(ids(get("/gas-vat", owner).body())).isEmpty();
+        for (JsonNode size : get("/items/" + family + "/variants", owner).at("/variants")) {
+            assertThat(rate(owner, size.get("id").asText())).isEqualByComparingTo("0");
+        }
     }
 
     @Test
