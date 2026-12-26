@@ -1,6 +1,8 @@
 package com.lezitech.suite.onboarding;
 
 import com.lezitech.suite.common.Db;
+import com.lezitech.suite.empties.Empties;
+import com.lezitech.suite.empties.GasRefills;
 import com.lezitech.suite.integrations.IntegrationService;
 import com.lezitech.suite.sector.SectorCatalog;
 import com.lezitech.suite.tenant.TenantContext;
@@ -25,7 +27,10 @@ public class FirstStepsController {
     private final IntegrationService integrations;
     private final SectorCatalog sectors;
 
-    public FirstStepsController(Db db, IntegrationService integrations, SectorCatalog sectors) {
+    private final Empties empties;
+
+    public FirstStepsController(Db db, IntegrationService integrations, SectorCatalog sectors, Empties empties) {
+        this.empties = empties;
         this.db = db;
         this.integrations = integrations;
         this.sectors = sectors;
@@ -45,6 +50,33 @@ public class FirstStepsController {
         s.put("action", action);
         s.put("done", done);
         return s;
+    }
+
+    /** Refill shops: until the cylinders and bottles are counted, nothing missing can be noticed. */
+    private void countStep(List<Map<String, Object>> steps) {
+        if (!empties.enabled()) {
+            return;
+        }
+        boolean gas = yes("SELECT exists(SELECT 1 FROM container_types WHERE kind = 'CYLINDER')");
+        boolean water = yes("SELECT exists(SELECT 1 FROM container_types WHERE kind <> 'CYLINDER')");
+        if (!gas && !water) {
+            return;
+        }
+        String title = gas && water ? "Count your cylinders and bottles" : gas ? "Count your gas cylinders" : "Count your water bottles";
+        steps.add(step("empties", title, "Type how many are full and how many are empty in the shop now. Until then the Empties and loans page says \"Not counted yet\" and Busynez can't tell when one is missing.",
+                "/empties", title, yes("SELECT exists(SELECT 1 FROM container_moves WHERE place = 'EMPTY' AND reason IN ('OPENING', 'COUNT'))")));
+    }
+
+    /** A VAT shop whose gas refills still carry VAT. Stays, ticked, once they have been set to 0% from here. */
+    private void gasVatStep(List<Map<String, Object>> steps) {
+        if (!yes("SELECT coalesce(settings->'tax'->>'regime', '') = 'VAT' FROM tenants WHERE id = :t")) {
+            return;
+        }
+        boolean charged = GasRefills.list(db).stream().anyMatch(i -> ((java.math.BigDecimal) i.get("rate")).signum() > 0);
+        if (charged || yes("SELECT exists(SELECT 1 FROM activity_log WHERE tenant_id = :t AND kind = 'GAS_VAT_ZERO')")) {
+            steps.add(step("gas-vat", "Set your gas refills to 0% VAT", "Cooking gas refills carry 0% VAT. Your prices stay the same and past sales are not touched.",
+                    "/items", "Set my gas refills to 0% VAT", !charged));
+        }
     }
 
     @GetMapping("/api/first-steps")
@@ -85,6 +117,8 @@ public class FirstStepsController {
                     "Type them one by one or copy them from Excel. The till sells what's here.", "/items",
                     menu ? "Add my menu" : "Add my " + lower,
                     yes("SELECT exists(SELECT 1 FROM items WHERE kind NOT IN ('INGREDIENT', 'BATCH') AND " + own + ")", p)));
+            countStep(steps);
+            gasVatStep(steps);
             if (tours) {
                 steps.add(step("trip", "Add your first trip", "A trip is a date, a vehicle and seats for one of your packages. Guests book seats on it.", "/trips", "Add my first trip",
                         yes("SELECT exists(SELECT 1 FROM trips WHERE " + own + ")", p)));

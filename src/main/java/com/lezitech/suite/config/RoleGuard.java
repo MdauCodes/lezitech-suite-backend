@@ -73,6 +73,8 @@ public class RoleGuard implements WebMvcConfigurer, HandlerInterceptor {
             rule(WRITES, "/api/empties/supplier", "swap with the supplier", "MANAGER", "STOREKEEPER"),
             rule(WRITES, "/api/empties(/.*)?", "take containers or deposits back", "MANAGER", "CASHIER", "WAITER", "SALES", "RECEPTION"),
             rule(READS, "/api/empties(/.*)?", "see empties and loans", "MANAGER", "CASHIER", "WAITER", "SALES", "RECEPTION", "ACCOUNTANT", "STOREKEEPER"),
+            rule(READS, "/api/gas-vat/past", "see past gas VAT figures", "MANAGER"),
+            rule(WRITES, "/api/gas-vat(/.*)?", "change VAT on gas refills", "MANAGER"),
             rule(READS, "/api/carcasses(/.*)?", "see carcasses", "MANAGER", "ACCOUNTANT", "STOREKEEPER"),
             rule(WRITES, "/api/carcasses(/.*)?", "receive or cut up carcasses", "MANAGER", "STOREKEEPER"),
             rule(ANY, "/api/(stock|purchases)(/.*)?", "see or change stock and buying", "MANAGER", "ACCOUNTANT", "STOREKEEPER"),

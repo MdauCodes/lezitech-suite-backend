@@ -292,7 +292,6 @@ public class EmptiesController {
         return Map.of("ok", true);
     }
 
-    private static final Pattern GAS_SIZE = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*kg");
     private static final Pattern WATER_SIZE = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*(?:l\\b|litre)");
     static final List<String> BRANDS = List.of("K-Gas", "TotalEnergies", "Afrigas", "ProGas", "Hashi", "OLA", "Lake Gas", "Sea Gas", "Men Gas");
 
@@ -308,13 +307,13 @@ public class EmptiesController {
             String n = ((String) i.get("name")).toLowerCase();
             String all = n + " " + String.valueOf(i.get("category")).toLowerCase();
             UUID id = Empties.uuid(i.get("id"));
-            Matcher kg = GAS_SIZE.matcher(n);
+            Matcher kg = GasRefills.GAS_SIZE.matcher(n);
             Matcher litres = WATER_SIZE.matcher(n);
             if (all.contains("gas") && kg.find()) {
                 BigDecimal size = new BigDecimal(kg.group(1));
                 String brand = BRANDS.stream().filter(x -> n.contains(x.toLowerCase())).findFirst().orElse("");
                 BigDecimal worth = new BigDecimal(size.doubleValue() <= 6 ? "3000" : "5000");
-                if (n.contains("refill")) {
+                if (GasRefills.soundsLike((String) i.get("name"), String.valueOf(i.get("category")))) {
                     out.add(new Usual(id, "CYLINDER", size, "kg", brand, "SWAP", worth));
                 } else if (n.contains("cylinder with gas") || n.startsWith("new ") && n.contains("cylinder")) {
                     out.add(new Usual(id, "CYLINDER", size, "kg", brand, "NEW", worth));
