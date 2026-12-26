@@ -96,7 +96,7 @@ class CustomerGaveTest extends IntegrationTest {
     void aTotalWithCentsAllowsThePagesRoundingAndStoresTheServersFigure() {
         String owner = token(signup("retail"));
         post("/shifts/open", owner, Map.of("openingCash", 0));
-        String item = post("/items", owner, Map.of("name", "Loose rice", "price", 876.35)).at("/id").asText();
+        String item = post("/items", owner, Map.of("name", "Loose rice", "price", 876.35, "trackStock", false)).at("/id").asText();
         Map<String, Object> body = new HashMap<>(Map.of("lines", line(item, 1),
                 "payments", List.of(Map.of("method", "CASH", "amount", 1000)), "giveBackShown", 120));
         assertThat(post("/orders", owner, body).status()).as("three shillings out is refused").isEqualTo(409);
