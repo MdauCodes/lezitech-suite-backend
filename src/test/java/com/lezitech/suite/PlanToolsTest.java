@@ -66,6 +66,18 @@ class PlanToolsTest extends IntegrationTest {
     }
 
     @Test
+    void excelDownloadIsOnEveryPlan() {
+        JsonNode s = signup("retail");
+        for (String plan : List.of("LITE", "GROWTH", "PRO")) {
+            putOnPlan(s, plan);
+            assertThat(get("/auth/me", token(s)).at("/tenant/planTools").toString()).as(plan).contains("\"export\"");
+        }
+        for (JsonNode p : get("/public/plans", null).at("/plans")) {
+            assertThat(p.get("tools").toString()).as(p.toString()).contains("\"export\"");
+        }
+    }
+
+    @Test
     void ownerPowersOnlyOnPro() {
         JsonNode s = signup("wholesale");
         String owner = token(s);
