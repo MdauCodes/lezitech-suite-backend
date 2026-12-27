@@ -450,7 +450,7 @@ class CustomerGaveTest extends IntegrationTest {
     @Test
     void theThousandLimitRunsOverTheDayForOneCustomerAcrossScreens() {
         shop("property", null);
-        String cashier = staff(owner, "CASHIER");
+        String cashier = staff(owner, "ACCOUNTANT");
         staff(owner, "MANAGER");
         String manager = userId(owner, "MANAGER");
         ok(post("/shifts/open", cashier, Map.of("openingCash", 3000)));
@@ -510,7 +510,8 @@ class CustomerGaveTest extends IntegrationTest {
         cashAndMpesa(1000, 0);
         String riderId = get("/delivery", owner).at("/riders/0/id").asText();
         ok(post("/delivery/riders/" + riderId + "/hand-in", cashier, Map.of()));
-        JsonNode t = till(cashier, theirs);
+        // The office reads it: a cashier counting blind is not shown the figures.
+        JsonNode t = till(owner, theirs);
         assertThat(t.get("expectedCash").asDouble()).isEqualTo(3000 - 80);
         assertThat(t.get("expectedMpesa").asDouble()).isEqualTo(total + 80);
         assertThat(till(owner, shift).get("expectedCash").asDouble()).isEqualTo(1000);
