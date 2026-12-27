@@ -24,7 +24,7 @@ public class PlatformSettings {
 
     /** The plans until LeziTech changes them. Every plan has the screens for the business's own kind; the tools differ (PlanFeatures). */
     public static final List<Map<String, Object>> DEFAULT_PLANS = List.of(
-            plan("LITE", "Lite", 2650, 3, 1, 0, "Everything to run one shop, kiosk or café day to day. 1 branch, 3 staff"),
+            plan("LITE", "Lite", 2650, 3, 1, 0, "The till, M-Pesa, stock counts and daily sales for one shop, kiosk or café. 1 branch, 3 staff"),
             plan("GROWTH", "Growth", 4500, 8, 3, 0, "Adds suppliers, back-office reports, sales leads, quotes, loyalty and phone ordering. 3 branches, 8 staff"),
             // 0 means no limit (see PlanLimits.check): the top plan caps nothing.
             plan("PRO", "Pro", 9000, 0, 0, 0, "Adds reports across branches, full history, owner powers for managers and priority support. Unlimited branches and staff"));

@@ -75,7 +75,7 @@ public class PlanFeatures {
             new Feature("history", "Full history of changes", "Who changed prices, stock, refunds and staff, and when.", "PRO",
                     List.of(all("/api/activity.*"))),
             new Feature("ownerPowers", "Owner powers for a manager", "Let an operations manager or accountant handle the plan, payments and staff rights.", "PRO", List.of()),
-            new Feature("nightPdf", "End-of-day summary by email", "The day's sales, cash and stock as a PDF in the owner's inbox each night.", "PRO",
+            new Feature("nightPdf", "Night summary as a PDF", "Download the day's summary as a PDF, send it again when you want and choose when the night email goes.", "PRO",
                     List.of(all("/api/night/[^/]+/(pdf|send)"), writes("/api/night/settings"))),
             new Feature("prioritySupport", "Priority WhatsApp support", "Your questions go to the front of the line, with help setting up.", "PRO", List.of()));
 
