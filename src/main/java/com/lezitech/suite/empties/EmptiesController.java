@@ -6,6 +6,7 @@ import com.lezitech.suite.common.Body;
 import com.lezitech.suite.common.Db;
 import com.lezitech.suite.purchasing.PurchaseController;
 import com.lezitech.suite.sales.ApprovalService;
+import com.lezitech.suite.sales.CashGiven;
 import com.lezitech.suite.sales.OrderService;
 import com.lezitech.suite.sales.TillRules;
 import com.lezitech.suite.tenant.TenantContext;
@@ -43,9 +44,11 @@ public class EmptiesController {
     private final PurchaseController purchases;
     private final TillRules tills;
     private final ApprovalService approvals;
+    private final CashGiven cashGiven;
 
     public EmptiesController(Db db, Empties empties, ActivityLog activity, OrderService orders, PurchaseController purchases, TillRules tills,
-                             ApprovalService approvals) {
+                             ApprovalService approvals, CashGiven cashGiven) {
+        this.cashGiven = cashGiven;
         this.approvals = approvals;
         this.db = db;
         this.empties = empties;
@@ -477,6 +480,8 @@ public class EmptiesController {
     public Map<String, Object> giveBack(@RequestBody Map<String, Object> raw) {
         requireOn();
         Body b = new Body(raw);
+        // A typed code is locked before any row, as everywhere that writes one.
+        cashGiven.lockCodes(java.util.Collections.singletonList(b.str("reference", null)));
         UUID id = UUID.fromString(b.str("containerId"));
         UUID customer = UUID.fromString(b.str("customerId"));
         Map<String, Object> t = type(id);
@@ -556,6 +561,8 @@ public class EmptiesController {
         TenantContext.requireRole("MANAGER");
         requireOn();
         Body b = new Body(raw);
+        // A typed code is locked before any row, as everywhere that writes one.
+        cashGiven.lockCodes(java.util.Collections.singletonList(b.str("reference", null)));
         UUID id = UUID.fromString(b.str("containerId"));
         UUID customer = UUID.fromString(b.str("customerId"));
         Map<String, Object> t = type(id);
@@ -652,6 +659,8 @@ public class EmptiesController {
         if (b.has("orderId")) {
             UUID order = UUID.fromString(b.str("orderId"));
             String status = db.one("Order", "SELECT status FROM orders WHERE id = :id FOR UPDATE", "id", order).get("status").toString();
+            // The bill, then the typed code.
+            cashGiven.lockCodes(java.util.Collections.singletonList(b.str("reference", null)));
             // Only what is over: the bill now has fewer lent than the deposit was taken for.
             if (b.bool("extra", false)) {
                 if (!empties.first(b)) {
@@ -689,6 +698,7 @@ public class EmptiesController {
             throw ApiException.bad("Say why the money is given back without the cylinder or bottle");
         }
         String by = approvals.requireManager(b, "giving back a deposit without the cylinder or bottle");
+        cashGiven.lockCodes(java.util.Collections.singletonList(b.str("reference", null)));
         empties.lock(customer);
         if (!empties.first(b)) {
             return Map.of("ok", true);

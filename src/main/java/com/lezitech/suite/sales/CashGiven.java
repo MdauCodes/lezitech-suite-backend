@@ -14,6 +14,7 @@ import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -128,6 +129,32 @@ public class CashGiven {
     }
 
     /**
+     * One M-Pesa code, one writer at a time, until the transaction ends. Taken by everything that writes a code, exact
+     * payments too, so the check on extra money below never misses a payment being saved at the same moment. Exact
+     * payments are never refused here: one message may be split over two bills. Sorted, so two never wait on each other.
+     * Order of locks: the order or lease, then the codes, then the customer's day total, then the customer's row.
+     */
+    public void lockCodes(Collection<String> codes) {
+        codes.stream().filter(c -> c != null).map(c -> c.trim().toUpperCase()).filter(c -> c.length() >= 6).distinct().sorted()
+                .forEach(c -> db.list("SELECT pg_advisory_xact_lock(hashtext(:k))", "k", TenantContext.tenantId() + ":mpesa:" + c));
+    }
+
+    /** All the codes one payment on an order will write: its own, and those typed for the deposits waiting on its lines. */
+    public void lockCodes(UUID orderId, List<Map<String, Object>> payments) {
+        List<String> codes = new ArrayList<>();
+        for (Map<String, Object> p : payments) {
+            if ("MPESA".equalsIgnoreCase(String.valueOf(p.get("method"))) && p.get("reference") != null) {
+                codes.add(String.valueOf(p.get("reference")));
+            }
+        }
+        db.list("""
+                SELECT empties_deposit_ref AS code FROM order_lines
+                WHERE order_id = :o AND empties_deposit_method = 'MPESA' AND empties_deposit_ref IS NOT NULL""", "o", orderId)
+                .forEach(r -> codes.add(String.valueOf(r.get("code"))));
+        lockCodes(codes);
+    }
+
+    /**
      * The checks before anything is written: the page's figure, and for an M-Pesa excess the open till, the manager's
      * PIN and a code nobody has used. {@code till}: the caller's open till must exist (not at the customer's door).
      * Returns the name of the manager who approved with a PIN, or null when none was needed.
@@ -167,6 +194,8 @@ public class CashGiven {
         // Every M-Pesa amount in this payment needs its own code: any one of them can be what makes it "extra".
         List<String> codes = lines.stream().filter(l -> "MPESA".equals(l.method()))
                 .map(l -> l.reference() == null ? "" : l.reference().trim().toUpperCase()).sorted().toList();
+        // Two tills typing one code at the same moment: the second waits here, then finds the first one's row.
+        lockCodes(codes);
         for (int i = 0; i < codes.size(); i++) {
             String code = codes.get(i);
             if (code.length() < 6) {
@@ -175,8 +204,6 @@ public class CashGiven {
             if (i > 0 && code.equals(codes.get(i - 1))) {
                 throw ApiException.conflict("M-Pesa code " + code + " is typed twice in this payment");
             }
-            // Two tills typing one code at the same moment: the second waits here, then finds the first one's row.
-            db.list("SELECT pg_advisory_xact_lock(hashtext(:k))", "k", TenantContext.tenantId() + ":mpesa:" + code);
             // A deposit taken with this same sale may be on the same M-Pesa message.
             Long used = db.value("""
                     SELECT (SELECT count(*) FROM payments WHERE method = 'MPESA'

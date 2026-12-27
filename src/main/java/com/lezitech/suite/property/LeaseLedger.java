@@ -102,6 +102,11 @@ public class LeaseLedger {
         }
         String ref = reference == null || reference.isBlank() ? null : reference.trim().toUpperCase();
         Map<String, Object> lease = db.one("Lease", "SELECT * FROM leases WHERE id = :id FOR UPDATE", "id", leaseId);
+        if ("MPESA".equals(m)) {
+            // The invoices this will pay are locked before the code, the same order as a sale paid at the till.
+            openInvoices(leaseId);
+            cashGiven.lockCodes(java.util.Collections.singletonList(ref));
+        }
         if ("MPESA".equals(m) && ref != null && db.find("SELECT id FROM lease_receipts WHERE method = 'MPESA' AND reference = :ref", "ref", ref).isPresent()) {
             throw ApiException.conflict("M-Pesa code " + ref + " is already recorded");
         }
@@ -178,6 +183,9 @@ public class LeaseLedger {
         BigDecimal amt = amount.setScale(2, RoundingMode.HALF_UP);
         if (amt.compareTo(credit) > 0) {
             throw ApiException.bad("That's more than the " + credit.toPlainString() + " owed to the tenant");
+        }
+        if ("MPESA".equals(m)) {
+            cashGiven.lockCodes(java.util.Collections.singletonList(reference));
         }
         UUID given = db.insert("""
                 INSERT INTO lease_receipts (tenant_id, lease_id, amount, to_credit, method, reference, source, note, user_id, received_on)

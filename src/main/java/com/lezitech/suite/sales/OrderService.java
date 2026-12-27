@@ -685,6 +685,9 @@ public class OrderService {
      * the sale is not counted twice in the takings.
      */
     public void payOnAccountFromRound(UUID orderId, UUID customerId, String method, BigDecimal amount, String reference, String note) {
+        if ("MPESA".equals(method)) {
+            cashGiven.lockCodes(java.util.Collections.singletonList(reference));
+        }
         db.value("SELECT 1 FROM customers WHERE id = :c FOR UPDATE", Integer.class, "c", customerId);
         db.exec("UPDATE customers SET balance = balance - :a WHERE id = :c", "c", customerId, "a", amount);
         // The customer paid the driver cash: the ledger says so, whatever the books do with the money afterwards.
@@ -705,6 +708,7 @@ public class OrderService {
 
     private Map<String, Object> payInternal(UUID orderId, Body b, boolean allowDeposit, boolean skipAge, boolean atTill) {
         Map<String, Object> o = requireOpen(orderId);
+        cashGiven.lockCodes(orderId, b.list("payments"));
         if ("QUOTE".equals(o.get("kind"))) {
             throw ApiException.bad("Convert the quotation to a sale before taking payment");
         }
@@ -725,6 +729,12 @@ public class OrderService {
         o = db.one("Order", "SELECT * FROM orders WHERE id = :id", "id", orderId);
         BigDecimal total = (BigDecimal) o.get("total");
         BigDecimal alreadyPaid = (BigDecimal) o.get("paid");
+        // With nothing on the bill, money typed would not be written down, yet the bill would close. Only the till's
+        // own paying (pay) is refused: a sale already made without internet is never lost.
+        if (!allowDeposit && !skipAge && !b.has("offlineAt") && total.signum() <= 0
+                && b.list("payments").stream().anyMatch(p -> new Body(p).num("amount", BigDecimal.ZERO).signum() > 0)) {
+            throw ApiException.bad("Nothing is on this bill yet, so there is nothing to pay. Add the room or items first");
+        }
         BigDecimal due = total.subtract(alreadyPaid);
         if (b.has("payingNow")) {
             // Part of the bill: anything handed over above it goes back.

@@ -36,7 +36,11 @@ public class HandinService {
     private final OrderService orders;
     private final CrmController crm;
 
-    public HandinService(Db db, ActivityLog activity, StockService stock, OrderService orders, CrmController crm) {
+    private final com.lezitech.suite.sales.CashGiven cashGiven;
+
+    public HandinService(Db db, ActivityLog activity, StockService stock, OrderService orders, CrmController crm,
+                         com.lezitech.suite.sales.CashGiven cashGiven) {
+        this.cashGiven = cashGiven;
         this.db = db;
         this.activity = activity;
         this.stock = stock;
@@ -477,6 +481,10 @@ public class HandinService {
             }
             pools.add(new Object[]{"WAGE".equals(how) ? "WAITER" : "LET_GO", sum, null});
         }
+        // Every order first, then every typed code together: the same order as a sale paid at the till.
+        stops.stream().map(s -> uuid(s.get("orderId"))).filter(java.util.Objects::nonNull).sorted()
+                .forEach(o -> db.list("SELECT id FROM orders WHERE id = :o FOR UPDATE", "o", o));
+        cashGiven.lockCodes(pools.stream().filter(x -> "MPESA".equals(x[0])).map(x -> x[2] == null ? null : String.valueOf(x[2])).toList());
         // Cash and M-Pesa first, then wage, then let go; each stop takes from the front, in stop order.
         pools.sort(java.util.Comparator.comparingInt(x -> List.of("CASH", "MPESA", "WAITER", "LET_GO").indexOf((String) x[0])));
         for (Map<String, Object> s : stops) {

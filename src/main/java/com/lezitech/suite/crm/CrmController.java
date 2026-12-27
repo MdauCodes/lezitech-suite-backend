@@ -105,9 +105,13 @@ public class CrmController {
             return db.one("Customer", "SELECT * FROM customers WHERE id = :id", "id", id);
         }
         orders.bindKey(b, "settle", id);
-        db.one("Customer", "SELECT id FROM customers WHERE id = :id FOR UPDATE", "id", id);
         com.lezitech.suite.sales.CashGiven.Line taken = cashGiven.handover(b.str("method", "CASH"), amount, b);
+        // The code, then the day's total, then the customer: the same order as a sale, so the two never wait on each other.
+        if ("MPESA".equals(taken.method())) {
+            cashGiven.lockCodes(java.util.Collections.singletonList(taken.reference()));
+        }
         String approvedBy = cashGiven.check(List.of(taken), b, null, true, id);
+        db.one("Customer", "SELECT id FROM customers WHERE id = :id FOR NO KEY UPDATE", "id", id);
         db.exec("UPDATE customers SET balance = balance - :a WHERE id = :id", "id", id, "a", amount);
         UUID line = ledger.record(id, "PAYMENT", amount.negate(), null, taken.method(), b.str("reference", null), null);
         ledger.handled(line, cashGiven.openShift(), taken.given(), taken.back());

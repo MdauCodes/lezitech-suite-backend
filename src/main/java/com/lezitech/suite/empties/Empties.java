@@ -6,6 +6,7 @@ import com.lezitech.suite.activity.ActivityLog;
 import com.lezitech.suite.common.ApiException;
 import com.lezitech.suite.common.Body;
 import com.lezitech.suite.common.Db;
+import com.lezitech.suite.sales.CashGiven;
 import com.lezitech.suite.sales.TillRules;
 import com.lezitech.suite.sector.SectorCatalog;
 import com.lezitech.suite.stock.StockService;
@@ -42,6 +43,7 @@ public class Empties {
     private final TillRules tills;
     private final ActivityLog activity;
     private final StockService stock;
+    private final CashGiven cashGiven;
 
     /**
      * The most a gas cylinder's deposit may be, by size in kg (Legal Notice 189 of 2025, Sixth Schedule), and what a
@@ -51,7 +53,9 @@ public class Empties {
             "0.5", new BigDecimal("200"), "1", new BigDecimal("400"), "3", new BigDecimal("900"),
             "6", new BigDecimal("1500"), "13", new BigDecimal("2000"));
 
-    public Empties(Db db, JdbcTemplate jdbc, ObjectMapper json, SectorCatalog sectors, TillRules tills, ActivityLog activity, StockService stock) {
+    public Empties(Db db, JdbcTemplate jdbc, ObjectMapper json, SectorCatalog sectors, TillRules tills, ActivityLog activity, StockService stock,
+                   CashGiven cashGiven) {
+        this.cashGiven = cashGiven;
         this.activity = activity;
         this.stock = stock;
         this.db = db;
@@ -264,6 +268,9 @@ public class Empties {
     /** One line in the deposit record, in the current person's till if they have one open (else the given one). */
     private void deposit(UUID container, UUID customer, UUID order, UUID orderLine, String kind, BigDecimal amount, String method,
                          String reference, UUID location, UUID from, String serial, String returnedBy, String reason, UUID otherwiseShift) {
+        if ("MPESA".equals(method)) {
+            cashGiven.lockCodes(java.util.Collections.singletonList(reference));
+        }
         UUID shift = db.value("SELECT id FROM shifts WHERE user_id = :u AND status = 'OPEN' LIMIT 1", UUID.class);
         db.exec("""
                 INSERT INTO container_deposits (tenant_id, container_id, customer_id, order_id, order_line_id, kind, amount, method,
@@ -345,6 +352,8 @@ public class Empties {
         if (order == null || !"OPEN".equals(order.get("status")) || "QUOTE".equals(order.get("kind"))) {
             return;
         }
+        // Deposit codes and the sale's codes together, before either is written.
+        cashGiven.lockCodes(orderId, payment.list("payments"));
         List<Map<String, Object>> waiting = waiting(orderId);
         if (payment.has("depositShown")) {
             BigDecimal mine = waiting.stream().map(Empties::cut).reduce(BigDecimal.ZERO, BigDecimal::add);

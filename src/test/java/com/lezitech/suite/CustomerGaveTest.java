@@ -20,6 +20,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** "Customer gave / Give back": what is handed over and given back, and a till close that adds up. */
 class CustomerGaveTest extends IntegrationTest {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private javax.sql.DataSource dataSource;
+
     private String owner;
     private String slug;
     private String shift;
@@ -336,7 +339,7 @@ class CustomerGaveTest extends IntegrationTest {
     }
 
     @Test
-    void rentTakenInPersonCountsWhatWasHandedOver() {
+    void rentTakenInPersonCountsWhatWasHandedOver() throws Exception {
         shop("property", null);
         String unit = null;
         for (JsonNode u : get("/property/units", owner).body()) {
@@ -356,6 +359,9 @@ class CustomerGaveTest extends IntegrationTest {
         ok(post("/property/leases/" + lease + "/payments", owner,
                 Map.of("amount", 200, "given", 250, "method", "MPESA", "reference", "LLL3030303", "giveBackShown", 50)));
         cashAndMpesa(1350, 250);
+        waitsFor(get("/auth/me", owner).at("/tenant/id").asText(), "LLL5555555", () -> post("/property/leases/" + lease + "/payments", owner,
+                Map.of("amount", 100, "method", "MPESA", "reference", "LLL5555555")));
+        rentAndTillOnOneInvoiceNeverWaitOnEachOther(get("/auth/me", owner).at("/tenant/id").asText(), lease);
     }
 
     @Test
@@ -418,11 +424,115 @@ class CustomerGaveTest extends IntegrationTest {
         String small = ok(post("/orders", owner, Map.of("lines", List.of(Map.of("name", "Goods", "unitPrice", 500, "qty", 1))))).get("id").asText();
         assertThat(post("/orders/" + small + "/pay", owner,
                 Map.of("payments", List.of(pay("MPESA", 1000, "III3333333")), "giveBackShown", 500, "deposit", true)).status()).isEqualTo(400);
-        // Cash on an empty bill: as before this change, it all goes back and nothing is written down.
-        JsonNode cash = ok(post("/orders/" + empty + "/pay", owner, Map.of("payments", List.of(pay("CASH", 1000, null)), "deposit", true)));
-        assertThat(cash.get("payments")).isEmpty();
+        // Cash on an empty bill would not be written down, so it is refused and the bill stays open.
+        Res cash = post("/orders/" + empty + "/pay", owner, Map.of("payments", List.of(pay("CASH", 1000, null)), "deposit", true));
+        assertThat(cash.status()).as(cash.body().toString()).isEqualTo(400);
+        assertThat(cash.at("/message").asText()).isEqualTo("Nothing is on this bill yet, so there is nothing to pay. Add the room or items first");
+        assertThat(get("/orders/" + empty, owner).at("/status").asText()).isEqualTo("OPEN");
         cashAndMpesa(1000, 0);
         assertThat(till(owner, shift).get("changeGiven").asDouble()).isZero();
+        // With no money typed (an older page sends 0) the free bill still closes.
+        JsonNode closed = ok(post("/orders/" + empty + "/pay", owner, Map.of("payments", List.of(pay("CASH", 0, null)))));
+        assertThat(closed.get("status").asText()).isEqualTo("PAID");
+        assertThat(closed.get("payments")).isEmpty();
+        // A sale already made without internet is kept, whatever was typed.
+        Map<String, Object> offline = new HashMap<>(Map.of("lines", List.of(), "payments", List.of(pay("CASH", 100, null))));
+        offline.put("offlineAt", Instant.now().minus(1, ChronoUnit.HOURS).toString());
+        ok(post("/orders", owner, offline));
+    }
+
+    @Test
+    void aPartPaymentByMpesaWithExtraGivesTheExtraBack() {
+        shop();
+        String bill = ok(post("/orders", owner, Map.of("lines", List.of(Map.of("name", "Goods", "unitPrice", 1000, "qty", 1))))).get("id").asText();
+        // What the page sends for "paying 400 now, sent 500".
+        JsonNode o = ok(post("/orders/" + bill + "/pay", owner, Map.of("payments", List.of(pay("MPESA", 500, "PPP1234567")),
+                "payingNow", 400, "deposit", false, "giveBackShown", 100)));
+        line(o, "MPESA", 400, 500, 100);
+        assertThat(o.get("status").asText()).isEqualTo("OPEN");
+        cashAndMpesa(900, 500);
+    }
+
+    /**
+     * Holds one code the way a payment with extra money does while it saves, and shows that every other place writing
+     * that code waits for it. Without the lock the second thread finishes at once.
+     */
+    @Test
+    void everyPlaceThatWritesAnMpesaCodeWaitsForTheOneHoldingIt() throws Exception {
+        String tenant = shop("retail", "gas-water").at("/tenant/id").asText();
+        String bill = ok(post("/orders", owner, Map.of("lines", List.of(Map.of("name", "Goods", "unitPrice", 100, "qty", 1))))).get("id").asText();
+        waitsFor(tenant, "LLL1111111", () -> post("/orders/" + bill + "/pay", owner,
+                Map.of("payments", List.of(pay("MPESA", 100, "lll1111111 ")))));
+        waitsFor(tenant, "LLL2222222", () -> post("/orders", owner, sale(100, List.of(pay("MPESA", 100, "LLL2222222")), null)));
+        String refill = item(owner, "6kg gas refill").get("id").asText();
+        String six = null;
+        for (JsonNode t : get("/empties", owner).at("/types")) {
+            if ("6kg cylinder".equals(t.get("name").asText())) {
+                six = t.get("id").asText();
+            }
+        }
+        Map<String, Object> empties = Map.of("customer", Map.of("name", "Jane", "phone", "0712345678"),
+                "lines", List.of(Map.of("itemId", refill, "brought", 0, "lent", 1)),
+                "deposits", List.of(Map.of("containerId", six, "amount", 1500, "method", "MPESA", "reference", "LLL3333333")));
+        int price = item(owner, "6kg gas refill").get("price").asInt();
+        waitsFor(tenant, "LLL3333333", () -> post("/orders", owner,
+                Map.of("lines", line(refill, 1), "empties", empties, "payments", List.of(pay("CASH", price, null)))));
+        String customer = ok(post("/customers", owner, Map.of("name", "Ann", "phone", "0722000111"))).get("id").asText();
+        waitsFor(tenant, "LLL4444444", () -> post("/customers/" + customer + "/settle", owner,
+                Map.of("method", "MPESA", "amount", 200, "reference", "LLL4444444")));
+        // Exact payments are still not refused when one message is split over two bills.
+        ok(post("/orders", owner, sale(100, List.of(pay("MPESA", 100, "LLL2222222")), null)));
+    }
+
+    /** Rent and a till payment with one code, on one invoice, at once: both lock the invoice before the code. */
+    private void rentAndTillOnOneInvoiceNeverWaitOnEachOther(String tenant, String lease) {
+        ok(post("/property/invoices/generate", owner, Map.of("period", LocalDate.now(ZoneId.of("Africa/Nairobi")).toString().substring(0, 7))));
+        String invoice = null;
+        for (JsonNode o : get("/orders?status=OPEN&kind=INVOICE", owner).body()) {
+            if ("Mama S03".equals(o.path("customerName").asText())) {
+                invoice = o.get("id").asText();
+            }
+        }
+        assertThat(invoice).as("an open rent invoice").isNotNull();
+        String id = invoice;
+        CompletableFuture<Res> rent;
+        CompletableFuture<Res> till;
+        try (java.sql.Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try (java.sql.PreparedStatement ps = c.prepareStatement("SELECT pg_advisory_xact_lock(hashtext(?))")) {
+                ps.setString(1, tenant + ":mpesa:LLL6666666");
+                ps.execute();
+                rent = CompletableFuture.supplyAsync(() -> post("/property/leases/" + lease + "/payments", owner,
+                        Map.of("amount", 50, "method", "MPESA", "reference", "LLL6666666")));
+                Thread.sleep(700);
+                till = CompletableFuture.supplyAsync(() -> post("/orders/" + id + "/pay", owner,
+                        Map.of("payments", List.of(pay("MPESA", 50, "LLL6666666")))));
+                Thread.sleep(700);
+            } finally {
+                c.rollback();
+            }
+            ok(rent.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            ok(till.get(30, java.util.concurrent.TimeUnit.SECONDS));
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private void waitsFor(String tenant, String code, java.util.function.Supplier<Res> call) throws Exception {
+        CompletableFuture<Res> other;
+        try (java.sql.Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try (java.sql.PreparedStatement ps = c.prepareStatement("SELECT pg_advisory_xact_lock(hashtext(?))")) {
+                ps.setString(1, tenant + ":mpesa:" + code);
+                ps.execute();
+                other = CompletableFuture.supplyAsync(call);
+                Thread.sleep(1500);
+                assertThat(other.isDone()).as("saved while another payment held code " + code).isFalse();
+            } finally {
+                c.rollback();
+            }
+        }
+        ok(other.get(30, java.util.concurrent.TimeUnit.SECONDS));
     }
 
     @Test
