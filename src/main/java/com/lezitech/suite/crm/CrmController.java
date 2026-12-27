@@ -107,11 +107,11 @@ public class CrmController {
         orders.bindKey(b, "settle", id);
         db.one("Customer", "SELECT id FROM customers WHERE id = :id FOR UPDATE", "id", id);
         com.lezitech.suite.sales.CashGiven.Line taken = cashGiven.handover(b.str("method", "CASH"), amount, b);
-        cashGiven.check(List.of(taken), b, null, true);
+        String approvedBy = cashGiven.check(List.of(taken), b, null, true, id);
         db.exec("UPDATE customers SET balance = balance - :a WHERE id = :id", "id", id, "a", amount);
         UUID line = ledger.record(id, "PAYMENT", amount.negate(), null, taken.method(), b.str("reference", null), null);
         ledger.handled(line, cashGiven.openShift(), taken.given(), taken.back());
-        cashGiven.log(List.of(taken), null, "a payment on a customer's account");
+        cashGiven.log(List.of(taken), null, "a payment on a customer's account", approvedBy);
         db.exec("""
                 INSERT INTO activities (tenant_id, customer_id, kind, body, done, user_id)
                 VALUES (:t, :id, 'NOTE', :body, true, :u)""",

@@ -115,10 +115,11 @@ public class LeaseLedger {
         }
         BigDecimal amt = amount.setScale(2, RoundingMode.HALF_UP);
         com.lezitech.suite.sales.CashGiven.Line taken = null;
+        String approvedBy = null;
         if (request.has("given")) {
             taken = cashGiven.handover(m, amt, request);
-            cashGiven.check(java.util.List.of(new com.lezitech.suite.sales.CashGiven.Line(m, taken.amount(), taken.given(), taken.back(), ref)),
-                    request, null, true);
+            approvedBy = cashGiven.check(java.util.List.of(new com.lezitech.suite.sales.CashGiven.Line(m, taken.amount(), taken.given(), taken.back(), ref)),
+                    request, null, true, UUID.fromString(lease.get("customerId").toString()));
         }
         UUID receipt = db.insert("""
                 INSERT INTO lease_receipts (tenant_id, lease_id, amount, method, reference, source, note, user_id, received_on)
@@ -130,7 +131,7 @@ public class LeaseLedger {
             db.exec("UPDATE lease_receipts SET shift_id = :s, given = :g, given_back = :b WHERE id = :id",
                     "id", receipt, "s", cashGiven.openShift(), "g", taken == null ? null : taken.given(), "b", taken == null ? null : taken.back());
             if (taken != null) {
-                cashGiven.log(java.util.List.of(taken), null, "rent");
+                cashGiven.log(java.util.List.of(taken), null, "rent", approvedBy);
             }
         }
         BigDecimal left = amt;
@@ -178,12 +179,16 @@ public class LeaseLedger {
         if (amt.compareTo(credit) > 0) {
             throw ApiException.bad("That's more than the " + credit.toPlainString() + " owed to the tenant");
         }
-        db.insert("""
+        UUID given = db.insert("""
                 INSERT INTO lease_receipts (tenant_id, lease_id, amount, to_credit, method, reference, source, note, user_id, received_on)
                 VALUES (:t, :lease, :amount, :amount, :method, :ref, 'REFUND', :note, :u, :on) RETURNING id""",
                 "lease", leaseId, "amount", amt.negate(), "method", m, "ref", reference == null || reference.isBlank() ? null : reference.trim().toUpperCase(),
                 "note", note, "u", TenantContext.userId(), "on", on == null ? today() : on);
         db.exec("UPDATE leases SET credit = credit - :a WHERE id = :id", "id", leaseId, "a", amt);
+        // Cash handed back comes out of the drawer of whoever hands it back, when they have a till open.
+        if ("CASH".equals(m)) {
+            db.exec("UPDATE lease_receipts SET shift_id = :s WHERE id = :id", "id", given, "s", cashGiven.openShift());
+        }
         return Map.of("refunded", amt, "credit", credit.subtract(amt), "balance", balance(leaseId));
     }
 

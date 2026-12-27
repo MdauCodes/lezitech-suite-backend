@@ -1,3 +1,4 @@
+SET LOCAL lock_timeout = '5s';
 -- V92: what the customer gave and what was given back in cash, wherever staff take money.
 -- payments.amount stays the sale's share, so sales, VAT, profit, balances, points and refunds do not move.
 -- Empty on old rows, which print as they always did.

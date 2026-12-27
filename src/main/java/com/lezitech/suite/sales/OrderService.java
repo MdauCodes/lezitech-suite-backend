@@ -740,12 +740,14 @@ public class OrderService {
         boolean deposit = allowDeposit && b.bool("deposit", false);
         // What goes back is worked out in one place (CashGiven): the payment keeps only the sale's share.
         List<CashGiven.Line> taken;
+        String approvedBy = null;
         if (deposit) {
             taken = payments.stream().map(Body::new).map(p -> new CashGiven.Line(p.str("method").toUpperCase(), p.num("amount"),
                     null, null, p.str("reference", null))).filter(l -> l.amount().signum() > 0).toList();
         } else {
-            taken = cashGiven.split(payments, due, b.has("giveBackShown"));
-            cashGiven.check(taken, b, orderId, atTill);
+            // A page taking a deposit ahead of the bill says so: M-Pesa above the bill is then not cash to give back.
+            taken = cashGiven.split(payments, due, b.has("giveBackShown") && !b.bool("deposit", false));
+            approvedBy = cashGiven.check(taken, b, orderId, atTill);
             // A cash deposit booked just now was part of the same money the customer handed over.
             taken = cashGiven.withDeposit(taken, db.value("""
                     SELECT coalesce(sum(amount), 0) FROM container_deposits
@@ -755,7 +757,8 @@ public class OrderService {
         BigDecimal change = CashGiven.sum(taken.stream().map(CashGiven.Line::back).toList());
         for (CashGiven.Line l : taken) {
             boolean gaveBack = l.back() != null && l.back().signum() > 0;
-            if (l.amount().signum() <= 0 && !gaveBack) {
+            // With nothing to pay, what was handed over goes straight back and nothing is written down.
+            if (l.amount().signum() <= 0 && (!gaveBack || due.signum() <= 0)) {
                 continue;
             }
             if ("CREDIT".equals(l.method())) {
@@ -764,11 +767,13 @@ public class OrderService {
             db.exec("""
                     INSERT INTO payments (tenant_id, order_id, shift_id, method, amount, reference, user_id, given, given_back)
                     VALUES (:t, :order, :shift, :method, :amount, :ref, :u, :given, :back)""",
-                    "order", orderId, "shift", shift, "method", l.method(), "amount", l.amount(), "ref", l.reference(),
+                    // Away from the till (the customer's door), cash given back for M-Pesa belongs to whoever receives the rider's money.
+                    "order", orderId, "shift", !atTill && gaveBack && "MPESA".equals(l.method()) ? null : shift,
+                    "method", l.method(), "amount", l.amount(), "ref", l.reference(),
                     "given", l.given(), "back", l.back());
             tendered = tendered.add(l.amount());
         }
-        cashGiven.log(taken, orderId, "sale #" + o.get("number"));
+        cashGiven.log(taken, orderId, "sale #" + o.get("number"), approvedBy);
         if (credit.signum() > 0) {
             Object customerId = o.get("customerId");
             if (customerId == null) {
@@ -794,6 +799,7 @@ public class OrderService {
         }
         Map<String, Object> result = new LinkedHashMap<>(detail(orderId));
         result.put("change", change);
+        result.put("changeMpesa", CashGiven.sum(taken.stream().filter(l -> "MPESA".equals(l.method())).map(CashGiven.Line::back).toList()));
         return result;
     }
 

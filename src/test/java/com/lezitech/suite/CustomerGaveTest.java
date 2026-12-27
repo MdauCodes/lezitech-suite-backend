@@ -393,6 +393,146 @@ class CustomerGaveTest extends IntegrationTest {
         assertThat(t.get("cashGiven").asDouble()).isEqualTo(total + 50);
     }
 
+    @Test
+    void thisPaymentsChangeIsSaidOnceAndASecondExactPaymentHasNone() {
+        shop();
+        String bill = ok(post("/orders", owner, Map.of("lines", List.of(Map.of("name", "Goods", "unitPrice", 1000, "qty", 1))))).get("id").asText();
+        JsonNode first = ok(post("/orders/" + bill + "/pay", owner,
+                Map.of("payingNow", 400, "payments", List.of(pay("MPESA", 500, "GGG1111111")), "giveBackShown", 100)));
+        assertThat(first.get("change").asDouble()).isEqualTo(100);
+        assertThat(first.get("changeMpesa").asDouble()).isEqualTo(100);
+        JsonNode second = ok(post("/orders/" + bill + "/pay", owner, Map.of("payments", List.of(pay("CASH", 600, null)))));
+        assertThat(second.get("change").asDouble()).isZero();
+        assertThat(second.get("changeMpesa").asDouble()).isZero();
+    }
+
+    @Test
+    void aBillWithNothingOnItTakesNoMpesaAndCashBehavesAsBefore() {
+        shop();
+        String empty = ok(post("/orders", owner, Map.of("lines", List.of()))).get("id").asText();
+        assertThat(post("/orders/" + empty + "/pay", owner,
+                Map.of("payments", List.of(pay("MPESA", 1000, "HHH2222222")), "giveBackShown", 1000, "deposit", true)).status()).isEqualTo(400);
+        assertThat(get("/orders/" + empty, owner).at("/status").asText()).isEqualTo("OPEN");
+        cashAndMpesa(1000, 0);
+        // A deposit on a bill bigger than what is on it is not M-Pesa to give back.
+        String small = ok(post("/orders", owner, Map.of("lines", List.of(Map.of("name", "Goods", "unitPrice", 500, "qty", 1))))).get("id").asText();
+        assertThat(post("/orders/" + small + "/pay", owner,
+                Map.of("payments", List.of(pay("MPESA", 1000, "III3333333")), "giveBackShown", 500, "deposit", true)).status()).isEqualTo(400);
+        // Cash on an empty bill: as before this change, it all goes back and nothing is written down.
+        JsonNode cash = ok(post("/orders/" + empty + "/pay", owner, Map.of("payments", List.of(pay("CASH", 1000, null)), "deposit", true)));
+        assertThat(cash.get("payments")).isEmpty();
+        cashAndMpesa(1000, 0);
+        assertThat(till(owner, shift).get("changeGiven").asDouble()).isZero();
+    }
+
+    @Test
+    void oneMpesaCodeNeverGivesCashBackTwice() {
+        shop("retail", "gas-water");
+        Res twice = post("/orders", owner, sale(1000, List.of(pay("MPESA", 600, "JJJ4444444"), pay("MPESA", 600, "jjj4444444 ")), 200));
+        assertThat(twice.status()).as(twice.body().toString()).isEqualTo(409);
+        String refill = item(owner, "6kg gas refill").get("id").asText();
+        String six = null;
+        for (JsonNode t : get("/empties", owner).at("/types")) {
+            if ("6kg cylinder".equals(t.get("name").asText())) {
+                six = t.get("id").asText();
+            }
+        }
+        Map<String, Object> empties = Map.of("customer", Map.of("name", "Jane", "phone", "0712345678"),
+                "lines", List.of(Map.of("itemId", refill, "brought", 0, "lent", 1)),
+                "deposits", List.of(Map.of("containerId", six, "amount", 1500, "method", "MPESA", "reference", "KKK5555555")));
+        // One M-Pesa message for the sale, its deposit and something extra is one payment, not two.
+        ok(post("/orders", owner, Map.of("lines", line(refill, 1), "empties", empties,
+                "payments", List.of(pay("MPESA", 1600, "KKK5555555")), "giveBackShown", 100)));
+        Res again = post("/orders", owner, sale(1000, List.of(pay("MPESA", 1100, "KKK5555555")), 100));
+        assertThat(again.status()).as(again.body().toString()).isEqualTo(409);
+    }
+
+    @Test
+    void theThousandLimitRunsOverTheDayForOneCustomerAcrossScreens() {
+        shop("property", null);
+        String cashier = staff(owner, "CASHIER");
+        staff(owner, "MANAGER");
+        String manager = userId(owner, "MANAGER");
+        ok(post("/shifts/open", cashier, Map.of("openingCash", 3000)));
+        String unit = null;
+        for (JsonNode u : get("/property/units", owner).body()) {
+            if ("S03".equals(u.get("name").asText())) {
+                unit = u.get("id").asText();
+            }
+        }
+        JsonNode lease = ok(post("/property/leases", owner, Map.of("spaceId", unit, "tenantName", "Mama S03", "phone", "0712345678",
+                "rent", 1000, "serviceCharge", 0, "startsOn", LocalDate.now(ZoneId.of("Africa/Nairobi")).toString())));
+        String leaseId = lease.get("id").asText();
+        String customer = lease.get("customerId").asText();
+        ok(post("/customers/" + customer + "/settle", cashier,
+                Map.of("amount", 100, "given", 700, "method", "MPESA", "reference", "LLL6666666", "giveBackShown", 600)));
+        Map<String, Object> rent = new HashMap<>(Map.of("amount", 100, "given", 700, "method", "MPESA", "reference", "MMM7777777", "giveBackShown", 600));
+        Res asks = post("/property/leases/" + leaseId + "/payments", cashier, rent);
+        assertThat(asks.status()).as(asks.body().toString()).isEqualTo(403);
+        assertThat(asks.at("/code").asText()).isEqualTo("APPROVAL_NEEDED");
+        rent.put("approval", Map.of("userId", manager, "pin", "1234"));
+        ok(post("/property/leases/" + leaseId + "/payments", cashier, rent));
+        boolean named = false;
+        for (JsonNode e : get("/activity", owner).at("/entries")) {
+            named |= "MPESA_CHANGE".equals(e.get("kind").asText()) && !e.path("approvedBy").asText("").isEmpty()
+                    && !"null".equals(e.path("approvedBy").asText());
+        }
+        assertThat(named).as("the manager who approved is written down").isTrue();
+        // An owner is never asked, however much it is.
+        ok(post("/customers/" + customer + "/settle", owner,
+                Map.of("amount", 100, "given", 5100, "method", "MPESA", "reference", "NNN8888888", "giveBackShown", 5000)));
+    }
+
+    @Test
+    void changeAtTheDoorComesOffTheTillThatReceivesTheRidersMoney() {
+        shop("restaurant", null);
+        ok(post("/delivery/settings", owner, Map.of("online", true, "payFirst", true, "payAtDoor", true)));
+        String area = ok(post("/delivery/areas", owner, Map.of("name", "Kilimani", "fee", 150, "riderPay", 100, "minutes", 25))).get("id").asText();
+        String rider = staff(owner, "RIDER");
+        String cashier = staff(owner, "CASHIER");
+        String theirs = ok(post("/shifts/open", cashier, Map.of("openingCash", 3000))).get("id").asText();
+        String dish = null;
+        int price = 0;
+        for (JsonNode i : get("/public/menu/" + slug, null).at("/items")) {
+            if (!i.path("soldOut").asBoolean() && i.path("options").isEmpty() && "MENU".equals(i.path("kind").asText())) {
+                dish = i.get("id").asText();
+                price = i.get("price").asInt();
+                break;
+            }
+        }
+        int total = price + 150;
+        String trip = place(area, dish);
+        ok(post("/delivery/" + trip + "/rider", rider, Map.of()));
+        ok(post("/delivery/" + trip + "/picked", rider, Map.of()));
+        // The owner, whose till is open, marks it done for the rider.
+        ok(post("/delivery/" + trip + "/delivered", owner,
+                Map.of("how", "MPESA", "reference", "PPP9999999", "given", total + 80, "giveBackShown", 80)));
+        cashAndMpesa(1000, 0);
+        String riderId = get("/delivery", owner).at("/riders/0/id").asText();
+        ok(post("/delivery/riders/" + riderId + "/hand-in", cashier, Map.of()));
+        JsonNode t = till(cashier, theirs);
+        assertThat(t.get("expectedCash").asDouble()).isEqualTo(3000 - 80);
+        assertThat(t.get("expectedMpesa").asDouble()).isEqualTo(total + 80);
+        assertThat(till(owner, shift).get("expectedCash").asDouble()).isEqualTo(1000);
+    }
+
+    @Test
+    void rentKeptAsCreditAndGivenBackInCashLeavesTheTill() {
+        shop("property", null);
+        String unit = null;
+        for (JsonNode u : get("/property/units", owner).body()) {
+            if ("S03".equals(u.get("name").asText())) {
+                unit = u.get("id").asText();
+            }
+        }
+        String lease = ok(post("/property/leases", owner, Map.of("spaceId", unit, "tenantName", "Mama S03", "phone", "0712345678",
+                "rent", 1000, "serviceCharge", 0, "startsOn", LocalDate.now(ZoneId.of("Africa/Nairobi")).toString()))).get("id").asText();
+        ok(post("/property/leases/" + lease + "/payments", owner, Map.of("amount", 1500, "method", "CASH")));
+        cashAndMpesa(2500, 0);
+        ok(post("/property/leases/" + lease + "/refund", owner, Map.of("amount", 500, "method", "CASH")));
+        cashAndMpesa(2000, 0);
+    }
+
     private String place(String area, String dish) {
         int number = ok(post("/public/orders/" + slug, null, Map.of("lines", List.of(Map.of("itemId", dish, "qty", 1)),
                 "delivery", Map.of("phone", "0722000111", "name", "Wanjiku", "areaId", area, "address", "Argwings Kodhek Rd",
