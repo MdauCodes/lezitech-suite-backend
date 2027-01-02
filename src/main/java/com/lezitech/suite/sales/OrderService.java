@@ -584,7 +584,14 @@ public class OrderService {
         return o;
     }
 
+    // Only server-side settlement code may choose a provider source. Never read it from the till payload.
+    public enum MpesaSource { MANUAL, PROMPT, C2B_AUTO, C2B_MATCHED }
+
     public Map<String, Object> pay(UUID orderId, Body b) {
+        return pay(orderId, b, MpesaSource.MANUAL);
+    }
+
+    public Map<String, Object> pay(UUID orderId, Body b, MpesaSource source) {
         // A sale rung up offline already happened; everything else from a cashier needs their till open.
         if (!b.has("offlineAt") && b.list("payments") != null && !b.list("payments").isEmpty()) {
             tills.requireOpenTill();
@@ -598,7 +605,7 @@ public class OrderService {
         if (b.has("ageConfirm")) {
             confirmAge(orderId, new Body(b.map("ageConfirm")).bool("idChecked", false));
         }
-        return payInternal(orderId, b, false);
+        return payInternal(orderId, b, false, false, true, source);
     }
 
     /**
@@ -707,6 +714,11 @@ public class OrderService {
     }
 
     private Map<String, Object> payInternal(UUID orderId, Body b, boolean allowDeposit, boolean skipAge, boolean atTill) {
+        return payInternal(orderId, b, allowDeposit, skipAge, atTill, MpesaSource.MANUAL);
+    }
+
+    private Map<String, Object> payInternal(UUID orderId, Body b, boolean allowDeposit, boolean skipAge,
+                                             boolean atTill, MpesaSource source) {
         Map<String, Object> o = requireOpen(orderId);
         cashGiven.lockCodes(orderId, b.list("payments"));
         if ("QUOTE".equals(o.get("kind"))) {
@@ -782,12 +794,21 @@ public class OrderService {
                     "method", l.method(), "amount", l.amount(), "ref", l.reference(),
                     "given", l.given(), "back", l.back());
             if (!allowDeposit && atTill && "MPESA".equals(l.method()) && l.amount().signum() > 0) {
-                var actor = TenantContext.caller();
-                boolean code = l.reference() != null && !l.reference().isBlank();
-                activity.record("MPESA_MANUAL", com.lezitech.suite.activity.ActivityLog.NOTICE,
-                        actor.name() + " marked KES " + l.amount().toPlainString() + " as paid by M-Pesa on sale #"
-                                + o.get("number") + (code ? " (code entered)" : " (no code)") + ". Not verified by provider.",
-                        orderId, null, l.amount(), actor.name(), Map.of("codeEntered", code));
+                String sale = "KES " + l.amount().toPlainString() + " on sale #" + o.get("number");
+                if (source == MpesaSource.MANUAL) {
+                    var actor = TenantContext.caller();
+                    boolean code = l.reference() != null && !l.reference().isBlank();
+                    activity.record("MPESA_MANUAL", com.lezitech.suite.activity.ActivityLog.NOTICE,
+                            actor.name() + " manually approved " + sale + (code ? " (code entered)" : " (no code)")
+                                    + ". Not verified by provider.",
+                            orderId, null, l.amount(), actor.name(), Map.of("codeEntered", code, "source", source.name()));
+                } else {
+                    boolean matched = source == MpesaSource.C2B_MATCHED;
+                    activity.record(matched ? "MPESA_MATCHED" : "MPESA_AUTO", com.lezitech.suite.activity.ActivityLog.INFO,
+                            (matched ? "Staff matched a confirmed M-Pesa payment of " : "M-Pesa automatically confirmed ")
+                                    + sale + ". Receipt " + l.reference(),
+                            orderId, null, l.amount(), null, Map.of("source", source.name(), "receipt", l.reference()));
+                }
             }
             tendered = tendered.add(l.amount());
         }

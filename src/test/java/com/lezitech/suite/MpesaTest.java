@@ -58,6 +58,11 @@ class MpesaTest extends IntegrationTest {
         assertThat(get("/orders/" + order, cashier).at("/status").asText()).isEqualTo("PAID");
         assertThat(payments(cashier, order)).isEqualTo(1);
 
+        JsonNode event = get("/activity?kind=MPESA_AUTO", owner).body().path("entries").get(0);
+        assertThat(event.path("summary").asText()).contains(done.path("receipt").asText());
+        assertThat(event.path("approvedBy").asText("")).isEmpty();
+        assertThat(get("/activity?kind=MPESA_MANUAL", owner).body().path("entries").size()).isZero();
+
         // Safaricom retries the same callback: nothing new is recorded.
         Map<String, Object> r = jdbc.queryForMap("SELECT callback_token, checkout_request_id FROM mpesa_requests WHERE id = ?::uuid", start.at("/id").asText());
         Map<String, Object> cb = Map.of("Body", Map.of("stkCallback", Map.of("CheckoutRequestID", r.get("checkout_request_id"), "ResultCode", 0,
@@ -145,6 +150,9 @@ class MpesaTest extends IntegrationTest {
         assertThat(applied.status()).isEqualTo(200);
         assertThat(get("/orders/" + order2, owner).at("/status").asText()).isEqualTo("PAID");
         assertThat(get("/mpesa/till-payments", owner).body()).isEmpty();
+        assertThat(get("/activity?kind=MPESA_AUTO", owner).body().path("entries").size()).isEqualTo(1);
+        assertThat(get("/activity?kind=MPESA_MATCHED", owner).body().path("entries").size()).isEqualTo(1);
+        assertThat(get("/activity?kind=MPESA_MANUAL", owner).body().path("entries").size()).isZero();
         // Another workspace can't see it.
         String other = token(signup("retail"));
         assertThat(get("/mpesa/till-payments?status=ALL", other).body()).isEmpty();

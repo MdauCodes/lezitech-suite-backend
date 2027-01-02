@@ -36,7 +36,7 @@ class ActivityAndFloorTest extends IntegrationTest {
         post("/shifts/open", cashier, Map.of("openingCash", 0));
         String sugar = withLowestPrice(owner, "Sugar", 200, 170);
         Res sale = sell(cashier, sugar, 200, Map.of("payments", List.of(Map.of(
-                "method", "MPESA", "amount", 400, "approvedBy", "not the cashier"))));
+                "method", "MPESA", "amount", 400, "approvedBy", "not the cashier", "source", "PROMPT"))));
         assertThat(sale.status()).as(sale.body().toString()).isEqualTo(200);
         JsonNode event = find(activity(owner).get("entries"), "MPESA_MANUAL");
         assertThat(event.path("approvedBy").asText()).isEqualTo("CASHIER person");

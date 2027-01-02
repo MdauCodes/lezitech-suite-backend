@@ -414,7 +414,7 @@ public class MpesaService {
             if (part.signum() <= 0) {
                 continue;
             }
-            orders.pay((UUID) o.get("id"), new Body(Map.of("payments", List.of(Map.of("method", "MPESA", "amount", part, "reference", receipt)))));
+            orders.pay((UUID) o.get("id"), new Body(Map.of("payments", List.of(Map.of("method", "MPESA", "amount", part, "reference", receipt)))), OrderService.MpesaSource.PROMPT);
             left = left.subtract(part);
         }
         if (left.signum() > 0) {
@@ -985,7 +985,7 @@ public class MpesaService {
                 if (batch != null) {
                     spreadOverGroup(batch, forSale, receipt);
                 } else {
-                    orders.pay(orderId, new Body(Map.of("payments", List.of(Map.of("method", "MPESA", "amount", forSale, "reference", receipt)))));
+                    orders.pay(orderId, new Body(Map.of("payments", List.of(Map.of("method", "MPESA", "amount", forSale, "reference", receipt)))), OrderService.MpesaSource.PROMPT);
                 }
                 jdbc.update("UPDATE mpesa_requests SET status = 'PAID' WHERE id = ?", id);
                 return null;
@@ -1085,7 +1085,7 @@ public class MpesaService {
                 // orders has row-level security, so look it up inside the workspace's transaction
                 List<UUID> open = jdbc.queryForList("SELECT id FROM orders WHERE tenant_id = ? AND number = ? AND status = 'OPEN' AND kind <> 'QUOTE'",
                         UUID.class, tenant, Integer.parseInt(digits));
-                return open.size() == 1 ? apply(inserted.get(0), open.get(0)) : null;
+                return open.size() == 1 ? apply(inserted.get(0), open.get(0), true) : null;
             }));
         } catch (RuntimeException e) {
             log.info("C2B {} left for staff to match: {}", transId, e.getMessage());
@@ -1103,6 +1103,10 @@ public class MpesaService {
 
     /** Put a direct till payment on an open sale (staff matched it by hand, or the account number fit). */
     public Map<String, Object> apply(UUID c2bId, UUID orderId) {
+        return apply(c2bId, orderId, false);
+    }
+
+    private Map<String, Object> apply(UUID c2bId, UUID orderId, boolean automatic) {
         return tx.execute(s -> {
             List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM mpesa_c2b WHERE id = ? AND tenant_id = ? FOR UPDATE",
                     c2bId, TenantContext.tenantId());
@@ -1120,7 +1124,8 @@ public class MpesaService {
                 throw ApiException.bad("This payment (KES " + amount.toPlainString() + ") is more than the KES " + due.toPlainString() + " due on that sale");
             }
             Map<String, Object> result = orders.pay(orderId, new Body(Map.of("payments",
-                    List.of(Map.of("method", "MPESA", "amount", amount, "reference", c.get("trans_id"))))));
+                    List.of(Map.of("method", "MPESA", "amount", amount, "reference", c.get("trans_id"))))),
+                    automatic ? OrderService.MpesaSource.C2B_AUTO : OrderService.MpesaSource.C2B_MATCHED);
             jdbc.update("UPDATE mpesa_c2b SET status = 'APPLIED', order_id = ? WHERE id = ?", orderId, c2bId);
             return result;
         });

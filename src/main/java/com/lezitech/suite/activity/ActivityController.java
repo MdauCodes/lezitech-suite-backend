@@ -41,18 +41,44 @@ public class ActivityController {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("from", f.toString());
         out.put("to", t.toString());
-        out.put("entries", db.list("SELECT * FROM activity_log WHERE " + where + " ORDER BY created_at DESC LIMIT 500", p));
-        out.put("byPerson", db.list("""
+        out.put("entries", db.list(EVENTS + "SELECT * FROM activity_events WHERE " + where + " ORDER BY created_at DESC LIMIT 500", p));
+        out.put("byPerson", db.list(EVENTS + """
                 SELECT user_id, coalesce(user_name, 'Someone') AS name, count(*) AS events,
                        count(*) FILTER (WHERE severity = 'CONCERN') AS concerns,
                        coalesce(sum(amount) FILTER (WHERE kind IN ('PRICE_CHANGE', 'BELOW_LOWEST_PRICE', 'DISCOUNT')), 0) AS given_up,
                        coalesce(sum(amount) FILTER (WHERE kind = 'REFUND'), 0) AS refunded,
                        coalesce(sum(amount) FILTER (WHERE kind = 'CASH_SHORT'), 0) AS cash_short
-                FROM activity_log WHERE """ + " " + where + " GROUP BY user_id, user_name ORDER BY concerns DESC, given_up DESC", p));
-        out.put("totals", db.one("Totals", """
+                FROM activity_events WHERE """ + " " + where + " GROUP BY user_id, user_name ORDER BY concerns DESC, given_up DESC", p));
+        out.put("totals", db.one("Totals", EVENTS + """
                 SELECT count(*) AS events, count(*) FILTER (WHERE severity = 'CONCERN') AS concerns,
                        coalesce(sum(amount) FILTER (WHERE kind IN ('PRICE_CHANGE', 'BELOW_LOWEST_PRICE', 'DISCOUNT')), 0) AS given_up
-                FROM activity_log WHERE """ + " " + where, p));
+                FROM activity_events WHERE """ + " " + where, p));
         return out;
     }
+
+    // Preserve the append-only log. Reclassify legacy system rows only with a matching
+    // payment from the same transaction and a paid request for that tenant and order.
+    private static final String EVENTS = """
+            WITH classified AS (
+                SELECT a.*, CASE WHEN a.kind = 'MPESA_MANUAL' AND a.user_name = 'system'
+                     AND a.approved_by = 'system' AND a.detail->>'source' IS NULL THEN (
+                    SELECT p.reference FROM payments p
+                    JOIN mpesa_requests r ON r.tenant_id = p.tenant_id AND r.order_id = p.order_id
+                        AND r.status = 'PAID' AND r.purpose = 'ORDER' AND r.receipt = p.reference
+                    WHERE p.tenant_id = a.tenant_id AND p.order_id = a.order_id AND p.method = 'MPESA'
+                      AND p.amount = a.amount AND p.created_at = a.created_at AND p.reference <> ''
+                    LIMIT 1) END AS verified_receipt
+                FROM activity_log a WHERE a.created_at >= :from AND a.created_at < :to
+            ), activity_events AS (
+                SELECT id, tenant_id, user_id, user_name, order_id, item_id, amount, created_at,
+                    CASE WHEN verified_receipt IS NULL THEN approved_by END AS approved_by,
+                    CASE WHEN verified_receipt IS NULL THEN kind ELSE 'MPESA_AUTO' END AS kind,
+                    CASE WHEN verified_receipt IS NULL THEN severity ELSE 'INFO' END AS severity,
+                    CASE WHEN verified_receipt IS NULL THEN summary ELSE
+                        'M-Pesa automatically confirmed KES ' || amount || '. Receipt ' || verified_receipt END AS summary,
+                    CASE WHEN verified_receipt IS NULL THEN detail ELSE
+                        jsonb_build_object('source','PROMPT','receipt',verified_receipt) END AS detail
+                FROM classified
+            )
+            """;
 }
