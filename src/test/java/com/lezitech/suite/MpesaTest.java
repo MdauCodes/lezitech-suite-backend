@@ -58,6 +58,12 @@ class MpesaTest extends IntegrationTest {
         assertThat(get("/orders/" + order, cashier).at("/status").asText()).isEqualTo("PAID");
         assertThat(payments(cashier, order)).isEqualTo(1);
 
+        JsonNode sale = get("/orders/" + order, owner).body();
+        String slug = jdbc.queryForObject("select slug from tenants where id=(select tenant_id from mpesa_requests where id=?::uuid)", String.class, start.at("/id").asText());
+        JsonNode proof = get("/public/receipts/" + slug + "/" + sale.path("receiptKey").asText(), null).body();
+        assertThat(proof.path("status").asText()).isEqualTo("PAID");
+        assertThat(proof.path("number")).isEqualTo(sale.path("number"));
+        assertThat(get("/orders?q=" + done.path("receipt").asText(), owner).body().size()).isEqualTo(1);
         JsonNode event = get("/activity?kind=MPESA_AUTO", owner).body().path("entries").get(0);
         assertThat(event.path("summary").asText()).contains(done.path("receipt").asText());
         assertThat(event.path("approvedBy").asText("")).isEmpty();

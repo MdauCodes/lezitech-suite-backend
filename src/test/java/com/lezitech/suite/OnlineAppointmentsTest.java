@@ -171,6 +171,16 @@ class OnlineAppointmentsTest extends IntegrationTest {
         assertThat(mine.get("status").asText()).isEqualTo("BOOKED");
         assertThat(mine.get("depositStatus").asText()).isEqualTo("PAID");
 
+        String code = mine.path("depositReceipt").asText();
+        String receipt = "/public/receipts/" + s.slug() + "/" + mine.path("receiptKey").asText();
+        assertThat(code).isNotBlank();
+        JsonNode proof = get(receipt, null).body();
+        assertThat(proof.path("reference").asText()).isEqualTo(code);
+        assertThat(proof.path("status").asText()).isEqualTo("PAID");
+        assertThat(proof.toString()).doesNotContain(token, "Wanjiku", "0712345678");
+        assertThat(get("/public/receipts/" + s.slug() + "/" + UUID.randomUUID(), null).status()).isEqualTo(404);
+        String filter = "/activity?kind=MPESA_AUTO&receipt=" + code.toLowerCase();
+        assertThat(get(filter, s.owner()).body().path("entries").size()).isEqualTo(1);
         // At checkout the deposit is already on the bill.
         post("/shifts/open", s.owner(), Map.of("openingCash", 0));
         String id = null;
@@ -180,6 +190,12 @@ class OnlineAppointmentsTest extends IntegrationTest {
             }
         }
         JsonNode bill = post("/appointments/" + id + "/checkout", s.owner(), Map.of()).body();
+        assertThat(get(receipt, null).body().path("status").asText()).isEqualTo("APPLIED");
+        assertThat(get("/orders?q=" + code.toLowerCase(), s.owner()).body().get(0).path("id")).isEqualTo(bill.path("id"));
+        assertThat(get(filter, s.owner()).body().path("entries").size()).isEqualTo(1);
+        Salon other = salon();
+        assertThat(get(filter, other.owner()).body().path("entries").size()).isZero();
+        assertThat(get(receipt.replace(s.slug(), other.slug()), null).status()).isEqualTo(404);
         assertThat(bill.get("paid").decimalValue()).isEqualByComparingTo("500");
     }
 

@@ -28,15 +28,19 @@ public class ActivityController {
     @GetMapping("/api/activity")
     public Map<String, Object> list(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to,
                                     @RequestParam(required = false) UUID userId, @RequestParam(required = false) String kind,
-                                    @RequestParam(defaultValue = "false") boolean concerning) {
+                                    @RequestParam(required = false) String receipt, @RequestParam(defaultValue = "false") boolean concerning) {
         LocalDate f = from == null ? LocalDate.now(NAIROBI).minusDays(6) : from;
         LocalDate t = to == null ? LocalDate.now(NAIROBI) : to;
         Object[] p = {"from", Timestamp.from(f.atStartOfDay(NAIROBI).toInstant()), "to", Timestamp.from(t.plusDays(1).atStartOfDay(NAIROBI).toInstant()),
-                "user", userId, "kind", kind == null || kind.isBlank() ? null : kind.toUpperCase(), "concerning", concerning};
+                "user", userId, "kind", kind == null || kind.isBlank() ? null : kind.toUpperCase(), "concerning", concerning, "receipt", receipt == null || receipt.isBlank() ? null : receipt.trim().toUpperCase(java.util.Locale.ROOT)};
         String where = """
                 created_at >= :from AND created_at < :to
                   AND (cast(:user as uuid) IS NULL OR user_id = cast(:user as uuid))
                   AND (cast(:kind as text) IS NULL OR kind = cast(:kind as text))
+                  AND (cast(:receipt as text) IS NULL OR upper(detail->>'receipt') = :receipt
+                      OR (kind='MPESA_MANUAL' AND EXISTS (SELECT 1 FROM payments p WHERE p.order_id=activity_events.order_id
+                        AND p.tenant_id=activity_events.tenant_id AND p.method='MPESA' AND upper(p.reference)=:receipt
+                        AND p.created_at=activity_events.created_at AND p.amount=activity_events.amount)))
                   AND (NOT :concerning OR severity = 'CONCERN')""";
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("from", f.toString());
@@ -79,6 +83,18 @@ public class ActivityController {
                     CASE WHEN verified_receipt IS NULL THEN detail ELSE
                         jsonb_build_object('source','PROMPT','receipt',verified_receipt) END AS detail
                 FROM classified
+                UNION ALL
+                -- One event per settled request, also for deposits paid before this release.
+                SELECT r.id, a.tenant_id, NULL::uuid, 'Online booking', a.order_id, a.item_id, r.amount,
+                       r.updated_at, NULL::text, 'MPESA_AUTO', 'INFO',
+                       'Booking deposit of KES ' || r.amount || ' automatically confirmed. Receipt ' || r.receipt
+                         || CASE WHEN a.deposit_status='APPLIED' THEN ' · Applied to bill #' || coalesce(o.number::text, '?')
+                                 WHEN a.status='CANCELLED' THEN ' · Cancelled booking, review payment' ELSE '' END,
+                       jsonb_build_object('source','BOOKING_DEPOSIT','receipt',r.receipt,'receiptKey',a.receipt_key)
+                FROM mpesa_requests r JOIN appointments a ON a.tenant_id=r.tenant_id AND a.id=r.appointment_id
+                LEFT JOIN orders o ON o.id=a.order_id AND o.tenant_id=a.tenant_id
+                WHERE r.tenant_id=:t AND r.purpose='APPOINTMENT' AND r.status='PAID' AND r.receipt=a.deposit_receipt
+                  AND r.updated_at >= :from AND r.updated_at < :to
             )
             """;
 }

@@ -335,7 +335,7 @@ public class OnlineAppointments {
     /** The client's view: no internal ids beyond what they need. */
     public Map<String, Object> view(UUID id) {
         Map<String, Object> a = db.one("Booking", """
-                SELECT a.id, a.token, a.status, a.customer_name, a.starts_at, a.ends_at, a.deposit_amount, a.deposit_status, a.hold_until,
+                SELECT a.id, a.token, a.status, a.customer_name, a.starts_at, a.ends_at, a.deposit_amount, a.deposit_status, a.hold_until, a.receipt_key, a.deposit_receipt,
                        a.cancel_reason, i.name AS service, i.price, u.name AS staff
                 FROM appointments a LEFT JOIN items i ON i.id = a.item_id LEFT JOIN users u ON u.id = a.staff_id AND u.tenant_id = a.tenant_id WHERE a.id = :id""", "id", id);
         Map<String, Object> out = new LinkedHashMap<>(a);
@@ -383,6 +383,8 @@ public class OnlineAppointments {
         }
         Map<String, Object> v = view(id);
         Map<String, Object> biz = biz();
+        String receiptLink = "PAID".equals(v.get("depositStatus"))
+                ? mailer.appUrl() + "/receipt/" + biz.get("slug") + "/" + v.get("receiptKey") : null;
         String link = link(biz, (String) v.get("token"));
         String when = v.get("day") + ", " + v.get("time");
         List<String[]> facts = new ArrayList<>(List.of(new String[]{"When", when}, new String[]{"Service", String.valueOf(v.get("service"))},
@@ -394,10 +396,11 @@ public class OnlineAppointments {
         reminders.sendOnce("APPOINTMENT", id, "CONFIRM", contactOf(a),
                 new Reminders.Message("Booked: " + v.get("service") + " at " + biz.get("name") + ", " + when,
                         "Hi " + first((String) a.get("customerName")) + ",\n\nYou're booked for " + v.get("service") + " with " + v.get("staff")
-                                + " on " + when + ".\nSee or cancel your booking: " + link + "\n\n" + biz.get("name"),
+                                + " on " + when + ".\nSee or cancel your booking: " + link + (receiptLink == null ? "" : "\nDeposit receipt: " + receiptLink) + "\n\n" + biz.get("name"),
                         EmailLayout.h("You're booked", null)
                                 + EmailLayout.p("Hi " + Mailer.esc(first((String) a.get("customerName"))) + ", see you soon.")
                                 + EmailLayout.facts(facts.toArray(new String[0][]))
+                                + (receiptLink == null ? "" : EmailLayout.button("View deposit receipt", receiptLink, (String) biz.get("brandColor")))
                                 + EmailLayout.button("See or cancel your booking", link, (String) biz.get("brandColor"))));
     }
 
@@ -409,16 +412,19 @@ public class OnlineAppointments {
         }
         Map<String, Object> v = view(id);
         Map<String, Object> biz = biz();
+        String receiptLink = "PAID".equals(v.get("depositStatus"))
+                ? mailer.appUrl() + "/receipt/" + biz.get("slug") + "/" + v.get("receiptKey") : null;
         String link = link(biz, (String) v.get("token"));
         String when = v.get("day") + " at " + v.get("time");
         return reminders.sendOnce("APPOINTMENT", id, kind, contactOf(a),
                 new Reminders.Message("Reminder: " + v.get("service") + " at " + biz.get("name") + ", " + when,
                         "Hi " + first((String) a.get("customerName")) + ",\n\nA reminder: " + v.get("service") + " with " + v.get("staff") + ", " + when
-                                + ".\nCan't make it? Please cancel so someone else can have the time: " + link + "\n\n" + biz.get("name"),
+                                + ".\nCan't make it? Please cancel so someone else can have the time: " + link + (receiptLink == null ? "" : "\nDeposit receipt: " + receiptLink) + "\n\n" + biz.get("name"),
                         EmailLayout.h("See you soon", null)
                                 + EmailLayout.p("Hi " + Mailer.esc(first((String) a.get("customerName"))) + ", a reminder of your appointment.")
                                 + EmailLayout.facts(new String[][]{{"When", when}, {"Service", String.valueOf(v.get("service"))}, {"With", String.valueOf(v.get("staff"))}})
                                 + EmailLayout.p("Can't make it? Please cancel so someone else can have the time.")
+                                + (receiptLink == null ? "" : EmailLayout.button("View deposit receipt", receiptLink, (String) biz.get("brandColor")))
                                 + EmailLayout.button("See or cancel your booking", link, (String) biz.get("brandColor"))));
     }
 
