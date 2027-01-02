@@ -129,6 +129,24 @@ class OnlineAppointmentsTest extends IntegrationTest {
     }
 
     @Test
+    void aLateDepositDoesNotReopenAnExpiredSlot() throws Exception {
+        Salon s = salon();
+        assertThat(post("/appointments/settings", s.owner(), Map.of("deposit", 500)).status()).isEqualTo(200);
+        LocalDate day = wednesday();
+        Res held = book(s, day, times(s, day).get(0).get("time").asText(), Map.of());
+        String token = held.at("/token").asText();
+        as(s, () -> jdbc.update("UPDATE appointments SET hold_until = now() - interval '1 minute' WHERE token = ?", token));
+        JsonNode mine = null;
+        for (int i = 0; i < 60; i++) {
+            mine = get("/public/appointments/" + s.slug() + "/a/" + token, null).body();
+            if ("PAID".equals(mine.path("depositStatus").asText())) break;
+            Thread.sleep(150);
+        }
+        assertThat(mine.path("depositStatus").asText()).isEqualTo("PAID");
+        assertThat(mine.path("status").asText()).isEqualTo("CANCELLED");
+    }
+
+    @Test
     void aDepositHoldsTheTimeUntilPaidAndGoesOnTheBill() throws Exception {
         Salon s = salon();
         assertThat(post("/appointments/settings", s.owner(), Map.of("deposit", 500)).status()).isEqualTo(200);
@@ -139,6 +157,8 @@ class OnlineAppointmentsTest extends IntegrationTest {
         assertThat(held.at("/status").asText()).isEqualTo("HELD");
         assertThat(held.at("/payment/status").asText()).isEqualTo("PENDING");
         String token = held.at("/token").asText();
+        assertThat(post("/public/appointments/" + s.slug() + "/a/" + token + "/pay", null,
+                Map.of("phone", "0712345678")).status()).isEqualTo(409);
 
         JsonNode mine = null;
         for (int i = 0; i < 60; i++) {

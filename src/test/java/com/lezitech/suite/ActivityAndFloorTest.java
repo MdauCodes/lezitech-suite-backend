@@ -29,6 +29,21 @@ class ActivityAndFloorTest extends IntegrationTest {
         return post("/orders", token, body);
     }
 
+    @Test
+    void manualMpesaRecordsTheSignedInCashierWithoutRequiringACode() {
+        String owner = token(signup("retail"));
+        String cashier = staff(owner, "CASHIER");
+        post("/shifts/open", cashier, Map.of("openingCash", 0));
+        String sugar = withLowestPrice(owner, "Sugar", 200, 170);
+        Res sale = sell(cashier, sugar, 200, Map.of("payments", List.of(Map.of(
+                "method", "MPESA", "amount", 400, "approvedBy", "not the cashier"))));
+        assertThat(sale.status()).as(sale.body().toString()).isEqualTo(200);
+        JsonNode event = find(activity(owner).get("entries"), "MPESA_MANUAL");
+        assertThat(event.path("approvedBy").asText()).isEqualTo("CASHIER person");
+        assertThat(event.path("amount").decimalValue()).isEqualByComparingTo("400");
+        assertThat(event.path("summary").asText()).contains("no code");
+    }
+
     private JsonNode activity(String owner) {
         return get("/activity", owner).body();
     }

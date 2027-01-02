@@ -781,6 +781,14 @@ public class OrderService {
                     "order", orderId, "shift", !atTill && gaveBack && "MPESA".equals(l.method()) ? null : shift,
                     "method", l.method(), "amount", l.amount(), "ref", l.reference(),
                     "given", l.given(), "back", l.back());
+            if (!allowDeposit && atTill && "MPESA".equals(l.method()) && l.amount().signum() > 0) {
+                var actor = TenantContext.caller();
+                boolean code = l.reference() != null && !l.reference().isBlank();
+                activity.record("MPESA_MANUAL", com.lezitech.suite.activity.ActivityLog.NOTICE,
+                        actor.name() + " marked KES " + l.amount().toPlainString() + " as paid by M-Pesa on sale #"
+                                + o.get("number") + (code ? " (code entered)" : " (no code)") + ". Not verified by provider.",
+                        orderId, null, l.amount(), actor.name(), Map.of("codeEntered", code));
+            }
             tendered = tendered.add(l.amount());
         }
         cashGiven.log(taken, orderId, "sale #" + o.get("number"), approvedBy);

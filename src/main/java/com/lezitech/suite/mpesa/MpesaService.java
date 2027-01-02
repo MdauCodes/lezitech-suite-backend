@@ -336,8 +336,25 @@ public class MpesaService {
                     "Paying by phone isn't switched on here yet. Please call us to confirm your booking.");
         }
         BigDecimal amount = ((BigDecimal) a.get("deposit_amount")).setScale(0, RoundingMode.CEILING);
-        UUID id = insertRequest("APPOINTMENT", null, null, phone, amount);
-        jdbc.update("UPDATE mpesa_requests SET appointment_id = ? WHERE id = ?", appointmentId, id);
+        // Reserve the prompt under the booking lock. Never hold the lock during the provider call.
+        UUID id = tx.execute(s -> {
+            UUID tenant = TenantContext.tenantId();
+            if (jdbc.queryForList("""
+                    SELECT id FROM appointments WHERE id = ? AND tenant_id = ? AND status = 'HELD'
+                    AND deposit_status = 'WAITING' AND hold_until > now() AND deposit_amount = ? FOR UPDATE
+                    """, appointmentId, tenant, a.get("deposit_amount")).isEmpty()) {
+                throw ApiException.conflict("This booking is no longer waiting for a deposit.");
+            }
+            if (!jdbc.queryForList("""
+                    SELECT id FROM mpesa_requests WHERE tenant_id = ? AND appointment_id = ?
+                    AND status NOT IN ('FAILED', 'CANCELLED') LIMIT 1
+                    """, tenant, appointmentId).isEmpty()) {
+                throw ApiException.conflict("A payment is already in progress. Check your phone.");
+            }
+            UUID request = insertRequest("APPOINTMENT", null, null, phone, amount);
+            jdbc.update("UPDATE mpesa_requests SET appointment_id = ? WHERE id = ? AND tenant_id = ?", appointmentId, request, tenant);
+            return request;
+        });
         return push(id, acct.orElse(null), phone, amount, "Booking", "Appointment deposit");
     }
 
@@ -889,16 +906,24 @@ public class MpesaService {
         }
         if ("APPOINTMENT".equals(r.get("purpose"))) {
             UUID appt = (UUID) r.get("appointment_id");
-            TenantContext.runAs(tenant, user, () -> tx.execute(s -> {
-                // Paid after the hold ran out: still theirs if the time is still free, else staff sort it out (money is recorded).
-                jdbc.update("""
+            boolean booked = TenantContext.runAs(tenant, user, () -> tx.execute(s -> {
+                // Keep a late receipt for reconciliation without reviving a cancelled or expired slot.
+                int confirmed = jdbc.update("""
                         UPDATE appointments SET deposit_status = 'PAID', deposit_receipt = ?, hold_until = NULL,
-                               status = CASE WHEN status IN ('HELD', 'CANCELLED') THEN 'BOOKED' ELSE status END, cancel_reason = NULL
-                        WHERE id = ? AND deposit_status IN ('WAITING', 'NONE')""", receipt, appt);
-                jdbc.update("UPDATE mpesa_requests SET status = 'PAID' WHERE id = ?", id);
-                return null;
+                               status = 'BOOKED', cancel_reason = NULL
+                        WHERE id = ? AND tenant_id = ? AND status = 'HELD' AND hold_until > now()
+                        AND deposit_status = 'WAITING'""", receipt, appt, tenant);
+                if (confirmed == 0) {
+                    jdbc.update("""
+                            UPDATE appointments SET deposit_status = 'PAID', deposit_receipt = ?, hold_until = NULL,
+                                   status = 'CANCELLED', cancel_reason = 'Deposit received after cancellation or expiry. Contact the shop.'
+                            WHERE id = ? AND tenant_id = ? AND status IN ('HELD', 'CANCELLED')
+                            AND deposit_status = 'WAITING'""", receipt, appt, tenant);
+                }
+                jdbc.update("UPDATE mpesa_requests SET status = 'PAID' WHERE id = ? AND tenant_id = ?", id, tenant);
+                return confirmed == 1;
             }));
-            if (events != null) {
+            if (booked && events != null) {
                 try {
                     events.publishEvent(new AppointmentDepositSettled(tenant, appt));
                 } catch (RuntimeException e) {
